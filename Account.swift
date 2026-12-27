@@ -41,7 +41,7 @@ struct Session: Codable {
 }
 
 struct Login: Identifiable {
-    static let redirect = "https://mangalib.org/ru/front/auth/oauth/callback"
+    static let redirect = LoginRoute.redirect
     static let client = "1"
     let id = UUID()
     let secret = UUID().uuidString + UUID().uuidString
@@ -53,61 +53,225 @@ struct Login: Identifiable {
         return URL(string:"https://auth.lib.social/auth/oauth/authorize")!.appending(queryItems: fields.map { URLQueryItem(name:$0.key,value:$0.value) })
     }
 }
-struct LoginPage: UIViewRepresentable {
-    let flow: Login
-    let finish: (Result<String,Problem>) -> Void
-    func makeCoordinator() -> Handler { Handler(self) }
-    func makeUIView(context: Context) -> WKWebView {
+@MainActor
+private final class LoginBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+    let web: WKWebView
+    private let flow: Login
+    private var route: LoginRoute
+    private var done = false
+    private var started = false
+    private var current: WKNavigation?
+    private var lastURL: URL?
+    private let finish: (Result<String,Problem>) -> Void
+    @Published var notice: String?
+    @Published var loading = true
+
+    init(flow: Login, finish: @escaping (Result<String,Problem>) -> Void) {
+        self.flow = flow
+        self.finish = finish
+        route = LoginRoute(state: flow.id.uuidString)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        let web = WKWebView(frame:.zero,configuration:config)
-        web.navigationDelegate = context.coordinator
-        web.uiDelegate = context.coordinator
-        var request = URLRequest(url: flow.url)
-        request.setValue("https://mangalib.org/", forHTTPHeaderField:"Referer")
-        web.load(request)
-        return web
+        config.upgradeKnownHostsToHTTPS = true
+        if #available(iOS 18.2, *) {
+            config.defaultWebpagePreferences.preferredHTTPSNavigationPolicy = .errorOnFailure
+        }
+        web = WKWebView(frame: .zero, configuration: config)
+        super.init()
+        web.navigationDelegate = self
+        web.uiDelegate = self
     }
+
+    func begin() {
+        guard !started else { return }
+        started = true
+        authorize()
+    }
+
+    // Reuse the same isolated data store and the original PKCE / state pair.
+    private func authorize() {
+        var request = URLRequest(url: flow.url)
+        request.setValue("https://mangalib.org/", forHTTPHeaderField: "Referer")
+        load(request)
+    }
+
+    func resume() {
+        guard !done else { return }
+        route.manualRetry()
+        web.stopLoading()
+        authorize()
+    }
+
+    private func load(_ request: URLRequest) {
+        guard !done else { return }
+        notice = nil
+        loading = true
+        lastURL = request.url
+        current = web.load(request)
+    }
+
+    private func complete(_ result: Result<String,Problem>) {
+        guard !done else { return }
+        done = true
+        loading = false
+        web.stopLoading()
+        finish(result)
+    }
+
+    private func interrupt(_ message: String) {
+        guard !done else { return }
+        loading = false
+        notice = message
+    }
+
+    private func blocked(_ url: URL?, code: Int) {
+        if route.resumeAutomatically() {
+            authorize()
+        } else {
+            interrupt("Защищённый переход не удался.\n" + route.diagnostic(url, code: code))
+        }
+    }
+
+    // The delegate may receive a server redirect as a navigation action or
+    // directly as an ATS failure. Both paths use the same bounded recovery.
+    private func apply(_ decision: LoginRoute.Decision, url: URL) {
+        guard !done else { return }
+        switch decision {
+        case .code(let code):
+            complete(.success(code))
+        case .invalid:
+            complete(.failure(Problem("LibSocial не подтвердил вход. Начните заново.")))
+        case .secure(let target):
+            // Do not load a final callback into a page or disclose it to a server.
+            switch route.decide(target) {
+            case .allow:
+                load(URLRequest(url: target))
+            case .code(let code):
+                complete(.success(code))
+            default:
+                complete(.failure(Problem("Проверьте вход в LibSocial и попробуйте ещё раз.")))
+            }
+        case .blocked:
+            blocked(url, code: NSURLErrorAppTransportSecurityRequiresSecureConnection)
+        case .allow:
+            break
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard !done else { decisionHandler(.cancel); return }
+        guard action.targetFrame?.isMainFrame != false, let url = action.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        lastURL = url
+        let decision = route.decide(url, method: action.request.httpMethod ?? "GET")
+        if decision == .allow {
+            decisionHandler(.allow)
+        } else {
+            decisionHandler(.cancel)
+            apply(decision, url: url)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        guard !done, let url = webView.url else { return }
+        route.note(url)
+        lastURL = url
+        guard url.scheme?.lowercased() == "https" else { return }
+        let decision = route.decide(url)
+        if decision != .allow { apply(decision, url: url) }
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if !done, action.targetFrame == nil, let url = action.request.url {
+            let decision = route.decide(url, method: action.request.httpMethod ?? "GET")
+            if decision == .allow { load(action.request) }
+            else { apply(decision, url: url) }
+        }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard !done else { return }
+        current = navigation
+        loading = true
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard !done, current === navigation else { return }
+        loading = false
+        if let url = webView.url, url.scheme == "https" {
+            let decision = route.decide(url)
+            if decision != .allow { apply(decision, url: url) }
+        }
+    }
+
+    private func failure(_ navigation: WKNavigation?, _ error: Error) {
+        guard !done, current == nil || navigation == nil || current === navigation else { return }
+        let e = error as NSError
+        if (e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled) ||
+           (e.domain == "WebKitErrorDomain" && e.code == 102) { return }
+        let url = (e.userInfo[NSURLErrorFailingURLErrorKey] as? URL)
+            ?? (e.userInfo[NSURLErrorFailingURLStringErrorKey] as? String).flatMap { URL(string: $0) }
+        let ats = e.domain == NSURLErrorDomain && e.code == NSURLErrorAppTransportSecurityRequiresSecureConnection
+        if let url, url.scheme?.lowercased() == "https" || (ats && url.scheme?.lowercased() == "http") {
+            let decision = route.decide(url)
+            if decision != .allow {
+                apply(decision, url: url)
+                return
+            }
+        }
+        if ats {
+            blocked(url ?? lastURL, code: e.code)
+        } else {
+            interrupt("Страница входа недоступна.\n" + route.diagnostic(url ?? lastURL, code: e.code))
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        failure(navigation, error)
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        failure(navigation, error)
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        interrupt("Окно входа было перезапущено. Нажмите «Продолжить вход».")
+    }
+}
+
+private struct LoginWebView: UIViewRepresentable {
+    let web: WKWebView
+    func makeUIView(context: Context) -> WKWebView { web }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
-    @MainActor final class Handler: NSObject, WKNavigationDelegate, WKUIDelegate {
-        let parent: LoginPage
-        var done = false
-        init(_ parent: LoginPage) { self.parent = parent }
-        func end(_ result: Result<String,Problem>) {
-            guard !done else { return }
-            done = true
-            parent.finish(result)
-        }
-        func handle(_ url: URL?) -> Bool {
-            guard let url, var c = URLComponents(url:url,resolvingAgainstBaseURL:false) else { return false }
-            let items = c.queryItems ?? []
-            c.query = nil
-            c.fragment = nil
-            guard c.string == Login.redirect else { return false }
-            guard items.filter({$0.name == "state"}).map({$0.value}) == [parent.flow.id.uuidString],
-                  let code = items.first(where: {$0.name == "code"})?.value, !code.isEmpty else {
-                end(.failure(Problem("LibSocial не подтвердил вход. Повторите попытку.")))
-                return true
+}
+
+struct LoginPage: View {
+    @StateObject private var browser: LoginBrowser
+    init(flow: Login, finish: @escaping (Result<String,Problem>) -> Void) {
+        _browser = StateObject(wrappedValue: LoginBrowser(flow: flow, finish: finish))
+    }
+    var body: some View {
+        LoginWebView(web: browser.web)
+            .overlay(alignment: .top) {
+                if browser.loading { ProgressView().padding(10).background(.regularMaterial, in: Capsule()) }
             }
-            end(.success(code))
-            return true
-        }
-        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            decisionHandler(handle(action.request.url) ? .cancel : .allow)
-        }
-        func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
-            if handle(webView.url) { webView.stopLoading() }
-        }
-        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if action.targetFrame == nil && !handle(action.request.url) { webView.load(action.request) }
-            return nil
-        }
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            let e = error as NSError
-            if !handle(e.userInfo[NSURLErrorFailingURLErrorKey] as? URL) && e.code != NSURLErrorCancelled && e.code != 102 {
-                end(.failure(Problem("Страница входа недоступна (\(e.code)).")))
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 8) {
+                    if let message = browser.notice {
+                        Text(message).font(.footnote).foregroundStyle(.orange).multilineTextAlignment(.center)
+                    } else {
+                        Text("Если после VK окно осталось открытым, продолжите вход здесь.")
+                            .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
+                    Button("Продолжить вход") { browser.resume() }
+                        .buttonStyle(.bordered).font(.subheadline.bold())
+                }
+                .padding(12).frame(maxWidth: .infinity).background(.bar)
             }
-        }
+            .onAppear { browser.begin() }
     }
 }
 
@@ -179,7 +343,13 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
             try await exchange(["grant_type":"refresh_token","refresh_token":token,"scope":""])
             return try await request(path,query:query,body:body,auth:true,retry:false)
         }
-        let stage = path.hasPrefix("/auth") ? "Вход" : (body == nil ? "Чтение" : "Сохранение")
+        let stage: String
+        switch path {
+        case "/auth/oauth/token": stage = "Получение сессии"
+        case "/auth/me": stage = "Профиль"
+        case "/bookmarks": stage = body == nil ? "Библиотека" : "Сохранение"
+        default: stage = path.hasPrefix("/bookmarks/folder/") ? "Папки" : "Чтение"
+        }
         guard (200...299).contains(status) else { throw Problem("\(stage) · HTTP \(status). " + ([400,401].contains(status) ? "Войдите заново." : "Обновите данные и проверьте соединение.")) }
         guard let result = (try? JSONSerialization.jsonObject(with:bytes)) as? Object else { throw Problem("\(stage) · неожиданный ответ. Проверьте данные на сайте.") }
         return result

@@ -130,7 +130,7 @@ struct Home: View {
                 Button("Повторить подключение") { api.perform { try await api.restore() } }
                 Button("Сбросить вход",role:.destructive) { api.logout() }
             }
-            Text("Неофициальный клиент · 0.1").font(.footnote).foregroundStyle(.secondary)
+            Text("MangaLib · 0.1.1 · сборка \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")").font(.footnote).foregroundStyle(.secondary)
         }.padding(24).frame(maxWidth:480)
     }
     func library(_ uid: Int) -> some View {
