@@ -4,10 +4,6 @@ import Security
 import WebKit
 
 typealias Object = [String: Any]
-func number(_ value: Any?) -> Int? {
-    if let n = value as? Int { return n }
-    return (value as? String).flatMap(Int.init)
-}
 struct Problem: LocalizedError {
     let message: String
     var errorDescription: String? { message }
@@ -238,7 +234,7 @@ private final class LoginBrowser: NSObject, ObservableObject, WKNavigationDelega
         failure(navigation, error)
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        interrupt("Окно входа было перезапущено. Нажмите «Продолжить вход».")
+        interrupt("Окно входа было перезапущено. Попробуйте ещё раз.")
     }
 }
 
@@ -258,19 +254,13 @@ struct LoginPage: View {
             .overlay(alignment: .top) {
                 if browser.loading { ProgressView().padding(10).background(.regularMaterial, in: Capsule()) }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 8) {
-                    if let message = browser.notice {
-                        Text(message).font(.footnote).foregroundStyle(.orange).multilineTextAlignment(.center)
-                    } else {
-                        Text("Если после VK окно осталось открытым, продолжите вход здесь.")
-                            .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    }
-                    Button("Продолжить вход") { browser.resume() }
-                        .buttonStyle(.bordered).font(.subheadline.bold())
-                }
-                .padding(12).frame(maxWidth: .infinity).background(.bar)
-            }
+            .alert("Вход прерван", isPresented: Binding(
+                get: { browser.notice != nil },
+                set: { if !$0 { browser.notice = nil } }
+            )) {
+                Button("Повторить") { browser.resume() }
+                Button("Отмена", role: .cancel) {}
+            } message: { Text(browser.notice ?? "") }
             .onAppear { browser.begin() }
     }
 }

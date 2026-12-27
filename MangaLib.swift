@@ -11,7 +11,8 @@ struct Book: Identifiable {
         id = slug
         title = m["rus_name"] as? String ?? m["name"] as? String ?? slug
         page = number(row["progress"])
-        let url = (m["cover"] as? Object)?["thumbnail"] as? String ?? ""
+        let covers = m["cover"] as? Object
+        let url = covers?["thumbnail"] as? String ?? covers?["default"] as? String ?? ""
         cover = url.hasPrefix("https://") ? URL(string:url) : nil
     }
 }
@@ -52,16 +53,17 @@ struct Chapter {
         }
         throw Problem("Перевод не найден в оглавлении. Проверьте закладку на сайте.")
     }
-    func update(_ book: Book, from old: Mark, chapter: Chapter, to page: Int) async throws -> Mark {
-        guard let user, (1...chapter.count).contains(page), page != old.page else { throw Problem("Проверьте страницу.") }
+    func update(_ book: Book, from old: Mark, chapter: Chapter, to page: Int, item: Int? = nil) async throws -> Mark {
+        let target = item ?? old.item
+        guard let user, (1...chapter.count).contains(page), page != old.page || target != old.item else { throw Problem("Проверьте страницу.") }
         let profile = try await request("/auth/me")
         guard number((profile["data"] as? Object)?["id"]) == user else { throw Problem("Изменился профиль. Войдите заново.") }
         let current = try await mark(book)
         guard current == old else { throw Problem("Закладка изменилась на сайте. Запись отменена. Нажмите «Обновить».") }
-        let body: Object = ["media_type":"manga","media_slug":book.id,"bookmark":["item_id":old.item,"status":old.status,"progress":String(page)] as Object,"meta":["item_number":chapter.order]]
+        let body: Object = ["media_type":"manga","media_slug":book.id,"bookmark":["item_id":target,"status":old.status,"progress":String(page)] as Object,"meta":["item_number":chapter.order]]
         _ = try await request("/bookmarks", body:body)
         let result = try await mark(book)
-        guard result.page == page && result.status == old.status && result.item == old.item else { throw Problem("Сервер не подтвердил новую позицию. Проверьте сайт.") }
+        guard result.page == page && result.status == old.status && result.item == target else { throw Problem("Сервер не подтвердил новую позицию. Проверьте сайт.") }
         return result
     }
 }
@@ -76,6 +78,7 @@ struct Chapter {
 }
 struct Home: View {
     @EnvironmentObject var api: Service
+    @State private var searching = false
     @State private var flow: Login?
     @State private var book: Book?
     var body: some View {
@@ -89,6 +92,9 @@ struct Home: View {
             .navigationTitle(api.user == nil ? "" : "Библиотека")
             .toolbar {
                 if api.user != nil {
+                    ToolbarItem(placement:.topBarLeading) {
+                        Button("Поиск", systemImage:"magnifyingglass") { searching = true }.disabled(api.busy)
+                    }
                     ToolbarItem(placement:.topBarTrailing) {
                         Button("Обновить",systemImage:"arrow.clockwise") { api.perform { try await api.reload() } }.disabled(api.busy)
                     }
@@ -111,7 +117,8 @@ struct Home: View {
                 .toolbar { Button("Закрыть") { flow = nil } }
             }
         }
-        .sheet(item:$book) { selected in Editor(book:selected).environmentObject(api) }
+        .sheet(item:$book) { selected in Contents(book:selected).environmentObject(api) }
+        .sheet(isPresented:$searching) { CatalogSearch().environmentObject(api) }
         .alert("MangaLib",isPresented:Binding(get:{api.issue != nil && book == nil},set:{if !$0 {api.issue = nil}})) {
             Button("Закрыть") { api.issue = nil }
         } message: { Text(api.issue ?? "") }
@@ -130,7 +137,7 @@ struct Home: View {
                 Button("Повторить подключение") { api.perform { try await api.restore() } }
                 Button("Сбросить вход",role:.destructive) { api.logout() }
             }
-            Text("MangaLib · 0.1.1 · сборка \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")").font(.footnote).foregroundStyle(.secondary)
+            Text("MangaLib · 0.2.0 · сборка \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")").font(.footnote).foregroundStyle(.secondary)
         }.padding(24).frame(maxWidth:480)
     }
     func library(_ uid: Int) -> some View {
@@ -157,11 +164,11 @@ struct Home: View {
                 ForEach(api.books) { entry in
                     Button { book = entry } label: {
                         HStack(spacing:13) {
-                            AsyncImage(url:entry.cover) { image in image.resizable().scaledToFill() } placeholder: { Color.gray.opacity(0.18).overlay(Image(systemName:"book")) }
+                            BookCover(url:entry.cover)
                                 .frame(width:48,height:68).clipShape(RoundedRectangle(cornerRadius:8))
                             VStack(alignment:.leading,spacing:6) {
                                 Text(entry.title).font(.headline).lineLimit(2).foregroundStyle(.white)
-                                Text(entry.page.map{"Страница \($0)"} ?? "Проверить закладку").font(.subheadline)
+                                Text(entry.page.map{"Страница \($0)"} ?? "Открыть главы").font(.subheadline)
                             }
                             Spacer()
                             Image(systemName:"chevron.right").foregroundStyle(.secondary)

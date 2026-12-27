@@ -1,0 +1,188 @@
+import SwiftUI
+import ImageIO
+
+private enum Artwork {
+    static let http:URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpMaximumConnectionsPerHost = 4
+        c.timeoutIntervalForRequest = 24
+        c.urlCache = URLCache(memoryCapacity:16*1024*1024,diskCapacity:0)
+        return URLSession(configuration:c)
+    }()
+    static func image(_ url:URL, width:CGFloat) async throws -> UIImage {
+        var request = URLRequest(url:url)
+        request.setValue("https://mangalib.org/", forHTTPHeaderField:"Referer")
+        let (bytes,response) = try await http.data(for:request)
+        try Task.checkCancellation()
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let source = CGImageSourceCreateWithData(bytes as CFData,nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Double,
+              let h = props[kCGImagePropertyPixelHeight] as? Double, w > 0, h > 0 else { throw Problem("Нет изображения") }
+        let scale = min(1.0,Double(width)/w,sqrt(10000000/(w*h)))
+        let opts:[CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceShouldCacheImmediately:true,
+            kCGImageSourceThumbnailMaxPixelSize:max(1,Int(min(24000,max(w,h)*scale)))]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source,0,opts as CFDictionary) else { throw Problem("Формат страницы") }
+        return UIImage(cgImage:image)
+    }
+}
+struct BookCover: View {
+    let url:URL?
+    @State private var image:UIImage?
+    var body:some View {
+        Group {
+            if let image { Image(uiImage:image).resizable().scaledToFill() }
+            else { Color.gray.opacity(0.18).overlay(Image(systemName:"book")) }
+        }.task(id:url) {
+            image = nil
+            if let url { image = try? await Artwork.image(url,width:300) }
+        }
+    }
+}
+
+private final class LeafView:UIView {
+    let picture = UIImageView()
+    let retry = UIButton(type:.system)
+    let spinner = UIActivityIndicatorView(style:.medium)
+    var work:Task<Void,Never>?
+    var source:URL?
+    var resolution:CGFloat = 0
+    var onLoad:(()->Void)?
+    override init(frame:CGRect) {
+        super.init(frame:frame)
+        picture.contentMode = .scaleAspectFit
+        addSubview(picture)
+        addSubview(spinner)
+        addSubview(retry)
+        retry.setTitle("Повторить загрузку",for:.normal)
+        retry.addTarget(self,action:#selector(fetch),for:.touchUpInside)
+    }
+    required init?(coder:NSCoder) { fatalError() }
+    @objc func fetch() {
+        guard let source else { return }
+        let width = resolution
+        retry.isHidden = true
+        spinner.startAnimating()
+        work?.cancel()
+        work = Task { [weak self] in
+            let result = try? await Artwork.image(source,width:width)
+            guard !Task.isCancelled, let self else { return }
+            self.picture.image = result
+            self.spinner.stopAnimating()
+            self.retry.isHidden = result != nil
+            self.onLoad?()
+        }
+    }
+    func position(_ visible:CGRect) {
+        picture.frame = bounds
+        let box = frame.intersection(visible)
+        let y = box.isNull ? bounds.midY : box.midY-frame.minY
+        spinner.center = CGPoint(x:bounds.midX,y:y)
+        retry.frame = CGRect(x:0,y:y-24,width:bounds.width,height:48)
+    }
+}
+
+struct PageCanvas:UIViewRepresentable {
+    let leaves:[Leaf]
+    let mode:Int
+    let start:Spot
+    let jump:Int
+    let changed:(Spot,Bool)->Void
+    let tap:()->Void
+    func makeUIView(context:Context) -> PageStrip { PageStrip(self) }
+    func updateUIView(_ ui:PageStrip,context:Context) {
+        let moved = ui.model.jump != jump
+        ui.model = self
+        if moved { ui.move(start) }
+    }
+    static func dismantleUIView(_ ui:PageStrip,coordinator:()) { ui.clear() }
+}
+
+final class PageStrip:UIScrollView {
+    var model:PageCanvas
+    private var boxes:[CGRect] = []
+    private var active:[Int:LeafView] = [:]
+    private var size = CGSize.zero
+    private var last:Spot
+    private var lastReady:Bool?
+    private var layingOut = false
+    init(_ input:PageCanvas) {
+        model = input
+        last = input.start
+        super.init(frame:.zero)
+        backgroundColor = .black
+        contentInsetAdjustmentBehavior = .never
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = false
+        isPagingEnabled = model.mode != 0
+        let gesture = UITapGestureRecognizer(target:self,action:#selector(tapped(_:)))
+        addGestureRecognizer(gesture)
+    }
+    required init?(coder:NSCoder) { fatalError() }
+    @objc private func tapped(_ gesture: UITapGestureRecognizer) { if !(hitTest(gesture.location(in:self), with:nil) is UIControl) { model.tap() } }
+    func clear() {
+        for v in active.values { v.work?.cancel(); v.removeFromSuperview() }
+        active.removeAll()
+    }
+    func move(_ spot:Spot) {
+        last = spot
+        lastReady = nil
+        guard !boxes.isEmpty else { return }
+        let i = model.leaves.firstIndex(where:{$0.id == spot.leaf}) ?? min(boxes.count-1,max(0,spot.page-1))
+        let rect = boxes[i]
+        let y = rect.minY + rect.height*CGFloat(spot.fraction)
+        setContentOffset(CGPoint(x:rect.minX,y:max(0,min(contentSize.height-bounds.height,y))),animated:false)
+        setNeedsLayout()
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !layingOut, bounds.width > 0, bounds.height > 0 else { return }
+        layingOut = true
+        defer { layingOut = false }
+        let vertical = model.mode == 0
+        if bounds.size != size {
+            clear()
+            size = bounds.size
+            var y:CGFloat = 0
+            boxes = model.leaves.enumerated().map { index,leaf in
+                let h = vertical ? (size.width*CGFloat(leaf.ratio)).rounded(.up) : size.height
+                let slot = model.mode == 2 ? model.leaves.count-1-index : index
+                let x = vertical ? 0 : CGFloat(slot)*size.width
+                let frame = CGRect(x:x,y:y,width:size.width,height:h)
+                if vertical { y += h }
+                return frame
+            }
+            contentSize = CGSize(width:vertical ? size.width : size.width*CGFloat(boxes.count),height:vertical ? max(y,size.height) : size.height)
+            move(last)
+        }
+        let point = CGPoint(x:bounds.midX,y:vertical ? max(0,bounds.minY)+1 : bounds.midY)
+        guard let i = boxes.firstIndex(where:{$0.contains(point)}) else { return }
+        let visible = boxes.indices.filter{boxes[$0].intersects(bounds)}
+        let keep = Set(visible + [i-1,i+1]).filter{boxes.indices.contains($0)}
+        for id in Array(active.keys) where !keep.contains(id) {
+            active[id]?.work?.cancel()
+            active.removeValue(forKey:id)?.removeFromSuperview()
+        }
+        for id in [i] + Array(keep) {
+            if active[id] == nil {
+                let v = LeafView(frame:boxes[id])
+                v.source = model.leaves[id].url
+                v.resolution = min(2000,size.width*traitCollection.displayScale)
+                v.onLoad = { [weak self] in self?.setNeedsLayout() }
+                active[id] = v
+                addSubview(v)
+                v.fetch()
+            }
+            active[id]?.position(bounds)
+        }
+        let progress = vertical ? max(0,min(1,(bounds.minY-boxes[i].minY)/boxes[i].height)) : 0
+        let ready = active[i]?.picture.image != nil
+        let spot = Spot(model.start.item,i+1,model.leaves[i].id,Double(progress))
+        if lastReady != ready || spot.page != last.page || spot.fraction != last.fraction {
+            last = spot
+            lastReady = ready
+            DispatchQueue.main.async { [weak self] in self?.model.changed(spot,ready) }
+        }
+    }
+}
