@@ -186,7 +186,7 @@ struct SettingsView:View {
                     }
                 }
             }
-            Picker("Поиск",selection:$rows) { Text("Постеры").tag(false); Text("Список").tag(true) }
+            Picker("Поиск",selection:$rows) { Text("Сетка постеров").tag(false); Text("Список").tag(true) }
         }
     }
     var reading:some View {
@@ -236,7 +236,7 @@ struct SettingsView:View {
                 Text("Скачанные главы останутся на устройстве.").font(.footnote).foregroundStyle(.secondary)
             }
             Section {
-                Text("MangaLib · 0.3.0 · сборка \(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—")").font(.footnote).foregroundStyle(.secondary)
+                Text("MangaLib · 0.3.1 · сборка \(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—")").font(.footnote).foregroundStyle(.secondary)
             }
         }.navigationTitle("Настройки").task { cache = await PageBytes.shared.size() }
         .onChange(of:manualOnly) { _,manual in if manual { OfflineSync.shared.forget(api.owner) } }

@@ -23,6 +23,7 @@ struct Home:View {
     @Environment(\.scenePhase) var phase
     @AppStorage("privateReading") var incognito = false
     @State private var started = false
+    @State private var selection = 0
     @State private var lastChecked = Date.distantPast
     func resumePending() {
         guard Privacy.autoSync, OfflineSync.shared.entries.contains(where:{$0.owner == api.owner}) else { return }
@@ -37,12 +38,12 @@ struct Home:View {
         Task { await Following.shared.check() }
     }
     var body:some View {
-        TabView {
-            NavigationStack { Discover() }.tabItem { Label("Главная",systemImage:"house.fill") }
-            NavigationStack { LibraryView() }.tabItem { Label("Библиотека",systemImage:"books.vertical.fill") }
-            NavigationStack { CatalogSearch() }.tabItem { Label("Поиск",systemImage:"magnifyingglass") }
-            NavigationStack { HistoryView() }.tabItem { Label("История",systemImage:"clock.fill") }
-            NavigationStack { SettingsView() }.tabItem { Label("Настройки",systemImage:"gearshape.fill") }
+        TabView(selection:$selection) {
+            Tab("Главная",systemImage:"house",value:0) { NavigationStack { Discover() } }
+            Tab("Библиотека",systemImage:"books.vertical",value:1) { NavigationStack { LibraryView() } }
+            Tab("История",systemImage:"clock",value:2) { NavigationStack { HistoryView() } }
+            Tab("Настройки",systemImage:"gearshape",value:3) { NavigationStack { SettingsView() } }
+            Tab("Поиск",systemImage:"magnifyingglass",value:4,role:.search) { CatalogSearch() }
         }
         .onAppear {
             guard !started else { return }
@@ -208,73 +209,5 @@ struct Discover:View {
         .onAppear { refreshVisit() }.onChange(of:api.user) { _,_ in refreshVisit() }
         .onChange(of:incognito) { _,_ in refreshVisit() }
         .sheet(item:$selected,onDismiss:refreshVisit) { Contents(book:$0) }
-    }
-}
-
-struct CatalogSearch:View {
-    @EnvironmentObject var api:Service
-    @AppStorage("searchList") var rows = false
-    @State private var query = ""
-    @State private var entries:[Book] = []
-    @State private var selected:Book?
-    @State private var searching = false
-    @State private var errorText:String?
-    @State private var suggested:String?
-    @State private var retry = 0
-    var phrase:String { query.split(whereSeparator:\.isWhitespace).joined(separator:" ") }
-    var body:some View {
-        ScrollView {
-            if let suggested { Text("Похожие результаты по запросу «\(suggested)»").font(.footnote).foregroundStyle(.secondary).padding(.top) }
-            LazyVGrid(columns:rows ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum:103,maximum:165),spacing:12)],alignment:.leading,spacing:18) {
-                ForEach(entries) { book in
-                    Button { selected = book } label: {
-                        if rows { BookLine(book:book) }
-                        else { Poster(book:book) }
-                    }.buttonStyle(.plain)
-                }
-            }.padding()
-        }.scrollDismissesKeyboard(.immediately)
-        .overlay {
-            if phrase.isEmpty { ContentUnavailableView("Поиск по MangaLib",systemImage:"magnifyingglass",description:Text("Введите часть названия на русском или английском")) }
-            else if searching { ProgressView() }
-            else if let errorText {
-                ContentUnavailableView { Label("Поиск недоступен",systemImage:"wifi.exclamationmark") } description: { Text(errorText) } actions: { Button("Повторить") { retry += 1 } }
-            }
-            else if entries.isEmpty { ContentUnavailableView.search(text:phrase) }
-        }
-        .navigationTitle("Поиск").background(Color.black)
-        .searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:"Название или его часть")
-        .toolbar {
-            Button { rows.toggle() } label: { Image(systemName:rows ? "square.grid.3x3" : "list.bullet") }.accessibilityLabel("Вид результатов")
-        }
-        .task(id:"\(retry).\(phrase)") {
-            let term = phrase
-            searching = !term.isEmpty
-            errorText = nil
-            entries = []
-            suggested = nil
-            guard !term.isEmpty else { return }
-            do {
-                try await Task.sleep(for:.milliseconds(280))
-                var answer = try await api.catalog(["q":term])
-                var hint:String?
-                if answer.isEmpty && term.count >= 4 {
-                    let parts = term.split(separator:" ")
-                    let shorter = parts.count > 1 ? parts.dropLast().joined(separator:" ") : String(term.dropLast())
-                    try Task.checkCancellation()
-                    answer = try await api.catalog(["q":shorter])
-                    if !answer.isEmpty { hint = shorter }
-                }
-                try Task.checkCancellation()
-                guard term == phrase else { return }
-                entries = answer
-                suggested = hint
-            } catch {
-                guard !Task.isCancelled, term == phrase else { return }
-                errorText = error.localizedDescription
-            }
-            searching = false
-        }
-        .sheet(item:$selected) { Contents(book:$0) }
     }
 }

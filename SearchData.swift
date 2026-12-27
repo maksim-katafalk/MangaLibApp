@@ -1,0 +1,83 @@
+import Foundation
+
+struct SearchLayout {
+    let count:Int
+    let inset:CGFloat
+    let gap:CGFloat
+    let card:CGFloat
+    let height:CGFloat
+    static let ratio:CGFloat = 2.0 / 3.0
+    init(width:CGFloat, list:Bool, accessibility:Bool) {
+        let w = max(0,width)
+        if list || accessibility {
+            count = 1
+            inset = 16
+            gap = 0
+        } else {
+            // Three columns on phones, extra columns only as the viewport gets wider.
+            count = w < 560 ? 3 : max(4,Int(w/163))
+            inset = min(28,w*0.055)
+            gap = min(26,w*0.060)
+        }
+        card = max(0,(w - 2*inset - CGFloat(count-1)*gap)/CGFloat(count))
+        height = card/Self.ratio
+    }
+}
+
+enum SearchText {
+    static func trim(_ raw:String) -> String {
+        raw.split(whereSeparator:\.isWhitespace).joined(separator:" ")
+    }
+    static func normalize(_ raw:String) -> String {
+        trim(raw).lowercased().replacingOccurrences(of:"ё",with:"е")
+    }
+    static func caption(_ media:[String:Any]) -> String {
+        let raw = (media["releaseDateString"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+        let digits = raw.prefix(while:\.isNumber)
+        var year = digits.count == 4 ? String(digits) : ""
+        if year.isEmpty,let n = media["releaseDate"] as? Int, (1000...9999).contains(n) { year = String(n) }
+        let info = ["type","status"].compactMap { key in
+            (media[key] as? [String:Any])?["label"] as? String
+        }
+        return ([year] + info).map(trim).filter{!$0.isEmpty}.joined(separator:", ")
+    }
+    static func rank(_ media:[String:Any], term:String) -> Int {
+        let names = ["rus_name","name","eng_name"].compactMap { media[$0] as? String }.map(normalize)
+        if names.contains(term) { return 0 }
+        if names.contains(where:{$0.hasPrefix(term)}) { return 1 }
+        if names.contains(where:{$0.contains(term)}) { return 2 }
+        return 3
+    }
+    static func ranked(_ items:[[String:Any]], query:String) -> [[String:Any]] {
+        let term = normalize(query)
+        var buckets = Array(repeating:[[String:Any]](),count:4)
+        for row in items { buckets[rank(row,term:term)].append(row) }
+        return buckets.flatMap{$0}
+    }
+}
+
+#if SEARCH_TESTS
+@main enum SearchChecks {
+    static func main() {
+        let example = SearchLayout(width:706/2,list:false,accessibility:false)
+        precondition(example.count == 3 && abs(2*example.card-181) < 1)
+        precondition(abs(2*example.inset-39) < 1 && abs(2*example.gap-42) < 1)
+        for width:CGFloat in [320,353,375,390,393,402,414,430,440,540,768,1024] {
+            let g = SearchLayout(width:width,list:false,accessibility:false)
+            precondition(g.count == 3 || width >= 560)
+            precondition(abs(g.card*CGFloat(g.count)+g.gap*CGFloat(g.count-1)+2*g.inset-width) < 0.001)
+            precondition(abs(g.height/g.card - 1.5) < 0.001)
+            precondition(SearchLayout(width:width,list:true,accessibility:false).count == 1)
+        }
+        let test:[String:Any] = ["releaseDateString":"2019 г.","type":["label":"Маньхуа"],"status":["label":"Онгоинг"]]
+        precondition(SearchText.caption(test) == "2019, Маньхуа, Онгоинг")
+        precondition(SearchText.caption(["type":["label":"Манга"]]) == "Манга")
+        precondition(SearchText.caption([:]).isEmpty)
+        let titles = ["Тень","Мой король","Король горы","Король","Король моря"]
+        let result = SearchText.ranked(titles.map{["rus_name":$0]},query:"  КОРОЛЬ  ")
+        precondition(result.compactMap{$0["rus_name"] as? String} == ["Король","Король горы","Король моря","Мой король","Тень"])
+        precondition(SearchText.rank(["name":"Ёж"],term:"еж") == 0)
+        print("Search checks passed")
+    }
+}
+#endif
