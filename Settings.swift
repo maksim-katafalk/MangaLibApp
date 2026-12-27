@@ -1,58 +1,5 @@
 import SwiftUI
 
-struct LibraryView:View {
-    @EnvironmentObject var api:Service
-    @ObservedObject var pending = OfflineSync.shared
-    @State private var selected:Book?
-    @ObservedObject var shelf = Shelf.shared
-    var body:some View {
-        List {
-            Section {
-                NavigationLink { OfflineView() } label: {
-                    Label("Загрузки",systemImage:"arrow.down.circle.fill").foregroundStyle(.tint)
-                    Spacer()
-                    Text("\(shelf.items.filter{$0.owner == api.owner && $0.complete}.count)").foregroundStyle(.secondary)
-                }
-                NavigationLink { Watchlist() } label: { Label("Отслеживаемые",systemImage:"bell").foregroundStyle(.tint) }
-            }
-            if api.user == nil {
-                Section("Закладки на сайте") {
-                    if api.busy { ProgressView() } else { SignIn() }
-                    Text(api.warning ?? "Для доступа к папкам MangaLib нужен аккаунт. Поиск и открытые главы доступны гостям.").font(.subheadline).foregroundStyle(.secondary)
-                }
-            } else {
-                Section {
-                    if pending.entries.contains(where:{$0.owner == api.owner}), !Privacy.isOn {
-                        Button("Синхронизировать офлайн-прогресс") { Task { await pending.drain(api) } }
-                    }
-                    if let message = api.warning { Text(message).foregroundStyle(.orange) }
-                    Menu {
-                        ForEach(api.folders.keys.sorted(),id:\.self) { key in
-                            Button(api.folders[key] ?? "") { api.perform { try await api.load(key) } }
-                        }
-                    } label: { Label(api.folders[api.folder] ?? "Все папки",systemImage:"folder") }.disabled(api.busy)
-                }
-                Section("Сначала обновлённые") {
-                    if api.books.isEmpty && !api.busy { Text("В папке пока нет тайтлов").foregroundStyle(.secondary) }
-                    ForEach(api.books) { entry in
-                        Button { selected = entry } label: {
-                            BookLine(book:entry,detail:entry.page.map{"Страница \($0)"} ?? "Открыть главы")
-                        }
-                    }
-                    if api.busy { ProgressView() }
-                    else if api.more { Button("Показать ещё") { api.perform { try await api.load(api.folder,append:true) } } }
-                }
-            }
-        }.scrollContentBackground(.hidden).background(Color.black).navigationTitle("Библиотека")
-        .toolbar {
-            if api.user != nil {
-                Button("Обновить",systemImage:"arrow.clockwise") { api.perform { try await api.reload() } }.disabled(api.busy)
-            }
-        }
-        .sheet(item:$selected) { Contents(book:$0) }
-    }
-}
-
 struct HistoryView:View {
     @EnvironmentObject var api:Service
     @AppStorage("privateReading") var incognito = false
@@ -68,7 +15,7 @@ struct HistoryView:View {
                     Text(item.date.formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary)
                 }
             }.swipeActions {
-                Button("Удалить",role:.destructive) { OfflineSync.shared.forget(api.owner,item.id); Visit.erase(api.owner,book:item.id); refresh() }
+                Button("Удалить",role:.destructive) { OfflineSync.shared.forget(api.owner,item.id); Visit.erase(api.owner,book:item.id); refresh() }.tint(.red)
             }
         }.scrollContentBackground(.hidden).background(Color.black)
         .overlay {
@@ -87,31 +34,106 @@ struct HistoryView:View {
 }
 
 struct OfflineView:View {
+    var slug:String? = nil
+    @State private var editing = false
+    @State private var marked = Set<UUID>()
+    @State private var confirm = false
+    @State private var clearAll = false
+    @State private var pending = Set<UUID>()
+    private func reset() { marked.removeAll(); pending.removeAll(); editing = false; confirm = false }
+    private func ask(_ ids:Set<UUID>,all:Bool = false) { clearAll = all; pending = ids; confirm = true }
     @EnvironmentObject var api:Service
     @ObservedObject var shelf = Shelf.shared
     @AppStorage("privateReading") var incognito = false
     @ObservedObject var batches = DownloadQueue.shared
     @State private var selected:SavedChapter?
-    var chapters:[SavedChapter] { shelf.items.filter{$0.owner == api.owner} }
-    var body:some View {
-        List(chapters) { chapter in
-            VStack(alignment:.leading,spacing:8) {
-                Button { selected = chapter } label: {
-                    VStack(alignment:.leading,spacing:5) {
-                        Text(chapter.book.title).font(.headline).foregroundStyle(.white)
-                        Text("\(chapter.edition.title) · \(chapter.edition.team)").font(.subheadline).foregroundStyle(.secondary)
-                        if chapter.complete { Label("Читать офлайн",systemImage:"checkmark.circle.fill").font(.caption) }
+    var chapters:[SavedChapter] {
+        let current = shelf.items.filter{$0.owner == api.owner && (slug == nil || ($0.book.id == slug && $0.complete))}
+        return slug == nil ? current : current.sorted{$0.edition.order < $1.edition.order}
+    }
+    private var hasQueue:Bool { slug == nil && batches.batches.contains{$0.owner == api.owner} }
+    private func chapterRow(_ chapter:SavedChapter) -> some View {
+        VStack(alignment:.leading,spacing:8) {
+            Button {
+                if editing {
+                    if !marked.insert(chapter.id).inserted { marked.remove(chapter.id) }
+                } else { selected = chapter }
+            } label: {
+                HStack(spacing:12) {
+                    if editing {
+                        Image(systemName:marked.contains(chapter.id) ? "checkmark.circle.fill" : "circle")
+                            .font(.title2).foregroundStyle(.tint)
                     }
-                }.buttonStyle(.borderless).disabled(!chapter.complete)
-                if !chapter.complete {
-                    ProgressView(value:Double(chapter.done.count),total:Double(chapter.leaves.count))
-                    Text("Загружено \(chapter.done.count) из \(chapter.leaves.count)").font(.caption)
-                    if !chapter.failures.isEmpty { Button("Повторить ошибки (\(chapter.failures.count))") { shelf.retry(chapter) }.buttonStyle(.borderless).disabled(incognito) }
+                    VStack(alignment:.leading,spacing:6) {
+                        if slug == nil { Text(chapter.book.title).font(.headline).lineLimit(2) }
+                        Text(chapter.edition.lineTitle).font(slug == nil ? .subheadline : .headline)
+                        Text(chapter.edition.team).font(.caption).foregroundStyle(.secondary)
+                        if chapter.complete && slug == nil {
+                            Label("Читать офлайн",systemImage:"checkmark.circle.fill").foregroundStyle(.tint).font(.caption)
+                        }
+                    }.frame(maxWidth:.infinity,alignment:.leading).multilineTextAlignment(.leading)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(!editing && !chapter.complete)
+            if !chapter.complete {
+                ProgressView(value:Double(chapter.done.count),total:Double(max(1,chapter.leaves.count)))
+                Text("Загружено \(chapter.done.count) из \(chapter.leaves.count)").font(.caption)
+                if !chapter.failures.isEmpty && !editing {
+                    Button("Повторить ошибки (\(chapter.failures.count))") { shelf.retry(chapter) }.buttonStyle(.borderless).disabled(incognito)
                 }
-            }.swipeActions { Button("Удалить",role:.destructive) { shelf.remove(chapter) } }
-        }.overlay {
-            if chapters.isEmpty && !batches.batches.contains(where:{$0.owner == api.owner}) { ContentUnavailableView("Загрузок пока нет",systemImage:"arrow.down.circle",description:Text("Нажмите на стрелку рядом с главой в карточке тайтла.")) }
-        }.safeAreaInset(edge:.top) { QueueStatus() }.navigationTitle("Загрузки").onAppear { batches.wake(api) }
+            }
+        }.padding(.vertical,4).swipeActions(edge:.trailing,allowsFullSwipe:false) {
+            if !editing {
+                Button(role:.destructive) { shelf.remove([chapter.id],owner:api.owner) } label: {
+                    Label("Удалить",systemImage:"trash.fill").foregroundStyle(.white)
+                }.tint(.red)
+            }
+        }
+    }
+    var body:some View {
+        let list = chapters
+        let ids = Set(list.map(\.id))
+        List(list) { chapter in chapterRow(chapter) }
+        .overlay {
+            if list.isEmpty && !hasQueue {
+                ContentUnavailableView("Загрузок пока нет",systemImage:"arrow.down.circle",description:Text("Выберите «Скачать главы» в карточке тайтла."))
+            }
+        }
+        .safeAreaInset(edge:.top) { if slug == nil && !editing { QueueStatus() } }
+        .safeAreaInset(edge:.bottom) {
+            if editing {
+                HStack {
+                    Button(marked == ids ? "Снять выбор" : "Выбрать все") { marked = marked == ids ? [] : ids }
+                    Spacer()
+                    Button(role:.destructive) { ask(marked) } label: {
+                        Label("Удалить · \(marked.count)",systemImage:"trash.fill")
+                    }.tint(.red).disabled(marked.isEmpty)
+                }.font(.subheadline.bold()).padding().background(.bar)
+            }
+        }
+        .navigationTitle(slug == nil ? "Загрузки" : (list.first?.book.title ?? "Скачанные главы"))
+        .navigationBarTitleDisplayMode(slug == nil ? .large : .inline)
+        .toolbar {
+            ToolbarItemGroup(placement:.topBarTrailing) {
+                if !list.isEmpty {
+                    Button(editing ? "Готово" : "Выбрать") { if editing { reset() } else { editing = true } }
+                }
+                if !list.isEmpty || hasQueue {
+                    Menu {
+                        Button("Удалить все",systemImage:"trash.fill",role:.destructive) { ask(ids,all:true) }
+                    } label: { Image(systemName:"ellipsis") }.accessibilityLabel("Управление загрузками")
+                }
+            }
+        }
+        .confirmationDialog(clearAll ? (slug == nil ? "Удалить все загрузки этого профиля и остановить очередь?" : "Удалить все скачанные главы этого тайтла?") : "Удалить выбранные главы (\(pending.count))?",isPresented:$confirm,titleVisibility:.visible) {
+            Button(clearAll ? "Удалить все" : "Удалить",role:.destructive) {
+                shelf.remove(pending,owner:api.owner,all:clearAll && slug == nil)
+                reset()
+            }
+            Button("Отмена",role:.cancel) {}
+        } message: { Text("Закладки на MangaLib и история чтения сохранятся.") }
+        .onAppear { batches.wake(api) }
+        .onChange(of:api.owner) { _,_ in reset(); selected = nil }
+        .onChange(of:ids) { _,now in marked.formIntersection(now); if now.isEmpty { reset() } }
         .fullScreenCover(item:$selected) { chapter in
             let key = "place.\(chapter.owner).\(chapter.book.id)"
             let editions = chapters.filter{$0.book.id == chapter.book.id && $0.complete}.map(\.edition).sorted{$0.order < $1.order}
@@ -130,11 +152,11 @@ struct Watchlist:View {
         List(items) { entry in
             Button { selected = entry.book } label: { BookLine(book:entry.book) }
                 .swipeActions {
-                    Button("Не следить",role:.destructive) { following.entries.removeAll{$0.id == entry.id && $0.owner == api.owner} }
+                    Button("Не следить",role:.destructive) { following.entries.removeAll{$0.id == entry.id && $0.owner == api.owner} }.tint(.red)
                 }
         }.navigationTitle("Отслеживаемые")
         .overlay { if items.isEmpty { ContentUnavailableView("Нет подписок",systemImage:"bell",description:Text("Нажмите на колокольчик в карточке тайтла.")) } }
-        .refreshable { await following.check() }
+        .refreshable { await following.check(manual:true) }
         .sheet(item:$selected) { Contents(book:$0) }
     }
 }
@@ -151,6 +173,7 @@ struct SettingsView:View {
     @AppStorage("reader.mode") var mode = 0
     @AppStorage("noAdvance") var noAdvance = false
     @AppStorage("hideCredits") var hideCredits = false
+    @AppStorage("hideIsland") var hideIsland = false
     @AppStorage("offlineAlerts") var files = false
     @AppStorage("chapterAlerts") var chapters = false
     @State private var denied = false
@@ -191,6 +214,7 @@ struct SettingsView:View {
                     }
                 }
             }
+            NavigationLink { IconPicker() } label: { Label("Иконка приложения",systemImage:"app.dashed").foregroundStyle(chosen) }
             NavigationLink { LayoutOptions() } label: {
                 LabeledContent("Отображение поиска") {
                     Text(rows ? "Список" : "\(columns) столбца").foregroundStyle(chosen)
@@ -253,10 +277,11 @@ struct SettingsView:View {
             reading
             Section {
                 Toggle("Новые главы",isOn:permission($chapters)).disabled(incognito)
-                Toggle("Загрузка завершена",isOn:permission($files)).disabled(incognito)
+                Toggle("Завершение всей загрузки",isOn:permission($files)).disabled(incognito)
+                Toggle("Загрузки в Dynamic Island",isOn:Binding(get:{!hideIsland},set:{ hideIsland = !$0; DownloadQueue.shared.refreshProgress() })).disabled(incognito)
                 NavigationLink { Watchlist() } label: { Text("Отслеживаемые").foregroundStyle(chosen) }
             } header: { Text("Уведомления") } footer: {
-                Text("Колокольчик в карточке включает отслеживание на этом устройстве. Обновления проверяются при открытии и когда iOS разрешает фоновую работу.")
+                Text("Уведомление приходит после загрузки всей группы. На экране блокировки может быть видно название тайтла. Колокольчик в карточке включает отслеживание новых глав на этом устройстве.")
             }
             Section("На устройстве") {
                 if !incognito { LabeledContent("Тайтлов в истории",value:String(Visit.list(api.owner).count)) }
@@ -267,7 +292,7 @@ struct SettingsView:View {
                 Text("Скачанные главы останутся на устройстве.").font(.footnote).foregroundStyle(.secondary)
             }
             Section {
-                Text("MangaLib · 0.4.0 · сборка \(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—")").font(.footnote).foregroundStyle(.secondary)
+                Text("MangaLib · 0.5.0 · сборка \(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—")").font(.footnote).foregroundStyle(.secondary)
             }
         }.toggleStyle(ContrastToggle(color:chosen,white:accent == 0))
         .navigationTitle("Настройки").task { cache = await PageBytes.shared.size() }

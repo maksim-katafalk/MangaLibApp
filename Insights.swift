@@ -18,6 +18,19 @@ import Charts
         guard !Privacy.isOn,let data = try? Data(contentsOf:path(owner)) else { return ActivityData() }
         return (try? JSONDecoder().decode(ActivityData.self,from:data)) ?? ActivityData()
     }
+    static func importFile(_ file:ReadingArchive,owner:Int,origin:String) throws -> ActivityData {
+        guard !Privacy.isOn else { throw ReadingArchive.Invalid.invalid }
+        var target = path(owner)
+        let manager = FileManager.default
+        let local = manager.fileExists(atPath:target.path) ? try JSONDecoder().decode(ActivityData.self,from:Data(contentsOf:target)) : ActivityData()
+        let merged = try file.merged(into:local,owner:owner,origin:origin)
+        try manager.createDirectory(at:target.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try JSONEncoder().encode(merged).write(to:target,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? target.setResourceValues(values)
+        return merged
+    }
     static func clear(_ owner:Int) throws {
         let p = path(owner)
         if FileManager.default.fileExists(atPath:p.path) { try FileManager.default.removeItem(at:p) }
@@ -157,7 +170,7 @@ struct InsightsView:View {
                     HStack(spacing:8) { tile(String(streak.current),"Сейчас"); tile(String(streak.best),"Рекорд") }
                     calendarView()
                     HStack {
-                        Text("На этом устройстве").font(.headline).foregroundStyle(.secondary)
+                        Text("Моя статистика").font(.headline).foregroundStyle(.secondary)
                         Spacer()
                         Menu {
                             Picker("Год",selection:$year) { ForEach(years,id:\.self){ y in Text(String(y)).tag(y) } }
@@ -169,9 +182,10 @@ struct InsightsView:View {
                         tile(String(totals.books.count),"Тайтлов")
                         tile(totals.seconds < 3600 ? String(totals.seconds/60) : String(format:"%.1f",Double(totals.seconds)/3600),totals.seconds < 3600 ? "Минут" : "Часов")
                     }
-                    Text("Учитываются открытые главы и страницы с этой версии. Повторные просмотры за год не дублируются. Время чтения приостанавливается через две минуты без действий.")
+                    Text("Учитываются открытые главы и страницы с версии 0.4.0. Повторные просмотры за год не дублируются. Время чтения приостанавливается через две минуты без действий.")
                         .font(.footnote).foregroundStyle(.secondary).padding(.vertical,6)
                 }
+                if !privacy { TransferStats(owner:api.owner,log:$log).id(api.owner) }
                 if let uid = api.user {
                     NavigationLink { StatisticsView(uid:uid) } label: {
                         HStack { Label("Статистика MangaLib",systemImage:"chart.bar"); Spacer(); Image(systemName:"chevron.right") }.padding().background(surface,in:RoundedRectangle(cornerRadius:13))
@@ -184,6 +198,7 @@ struct InsightsView:View {
         }.background(Color.black).navigationTitle("Статистика").navigationBarTitleDisplayMode(.inline)
         .onAppear { today = Date(); log = ReadingMeter.read(api.owner) }
         .onChange(of:api.user) { _,_ in log = ReadingMeter.read(api.owner) }
+        .onChange(of:privacy) { _,_ in log = ReadingMeter.read(api.owner) }
         .confirmationDialog("Удалить статистику на этом устройстве за все годы?",isPresented:$confirm,titleVisibility:.visible) {
             Button("Удалить",role:.destructive) {
                 do { try ReadingMeter.clear(api.owner); log = ActivityData(); selectedDay = nil }

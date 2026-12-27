@@ -24,6 +24,8 @@ struct Home:View {
     @AppStorage("privateReading") var incognito = false
     @State private var started = false
     @State private var selection = 0
+    @State private var stopJob:UUID?
+    @State private var showDownloads = false
     @State private var lastChecked = Date.distantPast
     func resumePending() {
         DownloadQueue.shared.wake(api)
@@ -75,6 +77,21 @@ struct Home:View {
             DownloadQueue.shared.wake(api)
             LifeCycle.plan()
             Task { await PageBytes.shared.releaseMemory() }
+        }
+        .onOpenURL { url in
+            guard url.scheme == "mangalibapp" else { return }
+            if url.host == "downloads" { showDownloads = true }
+            else if url.host == "stop",let id = UUID(uuidString:url.lastPathComponent),
+                    DownloadQueue.shared.batches.contains(where:{$0.id == id && $0.owner == api.owner}) {
+                stopJob = id
+            }
+        }
+        .sheet(isPresented:$showDownloads) {
+            NavigationStack { OfflineView().toolbar { ToolbarItem(placement:.cancellationAction) { Button("Закрыть") { showDownloads = false } } } }
+        }
+        .confirmationDialog("Остановить загрузку? Готовые главы останутся на устройстве.",
+             isPresented:Binding(get:{stopJob != nil},set:{if !$0 {stopJob = nil}}),titleVisibility:.visible,presenting:stopJob) { id in
+            Button("Остановить",role:.destructive) { DownloadQueue.shared.cancel(id,owner:api.owner) }
         }
         .alert("MangaLib",isPresented:Binding(get:{api.issue != nil},set:{if !$0 {api.issue = nil}})) {
             Button("Закрыть") { api.issue = nil }

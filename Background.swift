@@ -56,13 +56,18 @@ struct Followed:Codable,Identifiable {
     let book:Book
     let owner:Int
     var last:Int
+    var unseen:Int?
+    var latestNumber:String?
+    var checkedAt:Date?
+    var count:Int { unseen ?? 0 }
 }
 @MainActor final class Following:ObservableObject {
     static let shared = Following()
     @Published var entries:[Followed] = [] {
         didSet { if let data = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(data,forKey:"following.v1") } }
     }
-    private var running = false
+    @Published private(set) var checking = false
+    @Published private(set) var incomplete = false
     init() {
         if let data = UserDefaults.standard.data(forKey:"following.v1") { entries = (try? JSONDecoder().decode([Followed].self,from:data)) ?? [] }
     }
@@ -72,29 +77,46 @@ struct Followed:Codable,Identifiable {
             entries.removeAll{$0.id == book.id && $0.owner == owner}
             return true
         }
-        guard !Privacy.isOn, await Notices.enable() else { return false }
+        guard !Privacy.isOn else { return false }
+        let allowed = await Notices.enable()
+        guard !Privacy.isOn, Service().owner == owner else { return false }
         let last = list.map(\.order).max() ?? Int.min
         if !contains(book,owner) { entries.append(Followed(book:book,owner:owner,last:last)) }
-        UserDefaults.standard.set(true,forKey:"chapterAlerts")
+        if allowed { UserDefaults.standard.set(true,forKey:"chapterAlerts") }
         LifeCycle.plan()
         return true
     }
-    func check() async {
+    func acknowledge(_ owner:Int,_ slugs:Set<String>) {
+        guard !Privacy.isOn else { return }
+        var copy = entries
+        for i in copy.indices where copy[i].owner == owner && slugs.contains(copy[i].id) { copy[i].unseen = 0 }
+        entries = copy
+    }
+    func check(manual:Bool = false) async {
         let defaults = UserDefaults.standard
-        guard !running, !Privacy.isOn, defaults.bool(forKey:"chapterAlerts") else { return }
+        guard !checking,!Privacy.isOn,manual || defaults.bool(forKey:"chapterAlerts") else { return }
         let api = Service()
         let owner = api.owner
-        running = true
-        defer { running = false }
+        checking = true; incomplete = false
+        defer { checking = false }
         for item in entries where item.owner == owner {
-            guard !Task.isCancelled, !Privacy.isOn, defaults.bool(forKey:"chapterAlerts") else { return }
+            guard !Task.isCancelled, !Privacy.isOn, manual || defaults.bool(forKey:"chapterAlerts") else { return }
             guard let response = try? await api.request("/manga/\(item.id)/chapters",auth:false),
-                  let newest = Edition.parse(response["data"] as? [Object] ?? []).last,
-                  let i = entries.firstIndex(where:{$0.owner == owner && $0.id == item.id}),
-                  newest.order > entries[i].last, !Task.isCancelled, !Privacy.isOn,
-                  defaults.bool(forKey:"chapterAlerts"), Service().owner == owner else { continue }
-            entries[i].last = newest.order
-            Notices.send("new.\(owner).\(item.id)",item.book.title,"Вышла новая глава · \(newest.num)")
+                  let rows = Edition.unpack(response["data"]) else { incomplete = true; continue }
+            guard let i = entries.firstIndex(where:{$0.owner == owner && $0.id == item.id}),
+                  !Task.isCancelled, !Privacy.isOn, Service().owner == owner else { continue }
+            var value = entries[i]
+            let fresh = Edition.preferred(Edition.parse(rows)).filter{$0.order > value.last}
+            guard let newest = fresh.last else { continue }
+            value.last = newest.order
+            value.unseen = value.count + fresh.count
+            value.latestNumber = newest.num
+            value.checkedAt = Date()
+            entries[i] = value
+            if defaults.bool(forKey:"chapterAlerts") {
+                let body = fresh.count == 1 ? "Вышла новая глава · \(newest.num)" : "Новых глав — \(fresh.count) · Последняя \(newest.num)"
+                Notices.send("new.\(owner).\(item.id)",item.book.title,body)
+            }
         }
     }
 }
@@ -172,6 +194,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
 @MainActor final class Shelf:ObservableObject {
     static let shared = Shelf()
     @Published var items:[SavedChapter] = []
+    private(set) var restored = false
     private let manifest = SavedChapter.root.appendingPathComponent("index.json")
     private let fs = FileManager.default
     init() {
@@ -202,6 +225,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
                     self.items[i] = restored
                 }
                 self.save()
+                self.restored = true
                 DownloadQueue.shared.wake()
             }
         }
@@ -244,6 +268,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
         items[i].failures.removeAll()
         save()
         enqueue(chapter,retry)
+        DownloadQueue.shared.wake()
     }
     func arrived(_ key:UUID,_ index:Int,_ success:Bool) {
         guard let i = items.firstIndex(where:{$0.id == key}),items[i].leaves.indices.contains(index), !items[i].done.contains(index) else { return }
@@ -256,17 +281,25 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
             save()
             DownloadQueue.shared.wake()
         }
-        if chapter.complete,UserDefaults.standard.bool(forKey:"offlineAlerts"), Service().owner == chapter.owner {
-            Notices.send(key.uuidString,"Глава доступна офлайн","\(chapter.book.title) · \(chapter.edition.title)")
-        }
+        else { DownloadQueue.shared.refreshProgress() }
     }
-    func remove(_ chapter:SavedChapter) {
-        items.removeAll{$0.id == chapter.id}
+    func remove(_ ids:Set<UUID>,owner:Int,all:Bool = false) {
+        let removed = items.filter{$0.owner == owner && (all || ids.contains($0.id))}
+        let keys = Set(removed.map(\.id))
+        items.removeAll{keys.contains($0.id)}
+        DownloadQueue.shared.discard(removed,owner:owner,all:all)
         save()
-        Transfer.shared.session.getAllTasks { tasks in
-            for t in tasks where Transfer.decode(t)?.0 == chapter.id { t.cancel() }
+        if !keys.isEmpty {
+            Transfer.shared.session.getAllTasks { tasks in
+                for t in tasks {
+                    if let (key,_) = Transfer.decode(t), keys.contains(key) { t.cancel() }
+                }
+            }
+            let folders = removed.map(\.folder)
+            DispatchQueue.global(qos:.utility).async {
+                for folder in folders { try? FileManager.default.removeItem(at:folder) }
+            }
         }
-        try? fs.removeItem(at:chapter.folder)
         DownloadQueue.shared.wake()
     }
 }

@@ -56,7 +56,6 @@ struct Contents:View {
     @State private var loadedKey = ""
     @State private var details:TitleInfo?
     @State private var expanded = false
-    @State private var fetching = Set<Int>()
     @State private var denied = false
     var key:String { "place.\(api.owner).\(book.id)" }
     var url:URL? { URL(string:"https://mangalib.org/ru/manga/"+book.id) }
@@ -102,16 +101,7 @@ struct Contents:View {
         reading = ReadingStart(edition:entry,spot:spot)
     }
     func download(_ e:Edition) {
-        let owner = api.owner
-        guard !incognito, fetching.insert(e.id).inserted else { return }
-        Task {
-            defer { fetching.remove(e.id) }
-            do {
-                let pages = try await api.pages(book,e)
-                guard api.owner == owner else { return }
-                try shelf.add(owner,book,e,pages,mark:mark)
-            } catch { problem = error.localizedDescription }
-        }
+        queue.enqueue(api,book,[e],mark)
     }
     var info:some View {
         Section {
@@ -236,7 +226,7 @@ struct Contents:View {
             if job.complete { Image(systemName:"checkmark.circle.fill").foregroundStyle(.tint).accessibilityLabel("Загружено") }
             else if !job.failures.isEmpty { Button("Повторить") { shelf.retry(job) }.font(.caption).buttonStyle(.borderless).disabled(incognito) }
             else { Text("\(job.done.count)/\(job.leaves.count)").font(.caption) }
-        } else if fetching.contains(e.id) { ProgressView() }
+        }
         else if queue.waiting(api.owner,book.id).contains(e.id) { Image(systemName:"clock").foregroundStyle(.secondary) }
         else if !incognito && chapterStyle != 0 {
             Button { download(e) } label: { Image(systemName:"arrow.down.circle").font(.title3).frame(width:36,height:44) }

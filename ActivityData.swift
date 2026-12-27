@@ -5,6 +5,13 @@ struct ActivityDay:Codable {
     var chapters = Set<Int>()
     var books = Set<String>()
     var seconds = 0
+    var sources:[String:Int]?
+    func counters(_ origin:String) -> [String:Int] {
+        var result = sources ?? [:]
+        let remainder = seconds - result.values.reduce(0,+)
+        if remainder > 0 { result[origin,default:0] += remainder }
+        return result
+    }
 }
 
 struct ActivityData:Codable {
@@ -65,6 +72,44 @@ struct ActivityData:Codable {
         return counts
     }
 }
+struct ReadingArchive:Codable {
+    let schema:Int
+    let owner:Int
+    let data:ActivityData
+    enum Invalid:Error { case invalid }
+    init(owner:Int,data:ActivityData,origin:String) {
+        schema = 1
+        self.owner = owner
+        var copy = data
+        for (k,v) in data.days { copy.days[k]?.sources = v.counters(origin) }
+        self.data = copy
+    }
+    func merged(into local:ActivityData,owner:Int,origin:String) throws -> ActivityData {
+        guard schema == 1, owner == self.owner, data.days.count <= 36525 else { throw Invalid.invalid }
+        var result = local
+        let calendar = ActivityData.calendar
+        for (key,incoming) in data.days {
+            guard (20000101...21991231).contains(key),
+                let date = calendar.date(from:DateComponents(year:key/10000,month:key/100%100,day:key%100)),
+                ActivityData.key(date) == key,
+                let entries = incoming.sources,entries.count <= 128,
+                entries.allSatisfy({UUID(uuidString:$0.key) != nil && (0...172800).contains($0.value)}),
+                entries.values.reduce(0,+) == incoming.seconds,
+                !incoming.books.isEmpty, incoming.books.allSatisfy({!$0.isEmpty && $0.utf8.count <= 1024}),
+                !incoming.pages.isEmpty,!incoming.chapters.isEmpty else { throw Invalid.invalid }
+            var value = result.days[key] ?? ActivityDay()
+            let counters = value.counters(origin).merging(entries,uniquingKeysWith:max)
+            guard counters.count <= 128 else { throw Invalid.invalid }
+            value.seconds = counters.values.reduce(0,+)
+            value.sources = counters
+            value.books.formUnion(incoming.books)
+            value.pages.formUnion(incoming.pages)
+            value.chapters.formUnion(incoming.chapters)
+            result.days[key] = value
+        }
+        return result
+    }
+}
 #if ACTIVITY_TESTS
 @main enum ActivityTests {
     static func main() {
@@ -85,6 +130,18 @@ struct ActivityData:Codable {
         let buffer = try! JSONEncoder().encode(log)
         let decoded = try! JSONDecoder().decode(ActivityData.self,from:buffer)
         precondition(decoded.days.count == 2)
+        let a = UUID().uuidString, b = UUID().uuidString
+        let export = ReadingArchive(owner:42,data:log,origin:a)
+        var second = ActivityData()
+        second.record(d,book:"a",chapter:1,page:9,seconds:12)
+        let merged = try! export.merged(into:second,owner:42,origin:b)
+        let repeated = try! export.merged(into:merged,owner:42,origin:b)
+        precondition(repeated.totals(year:2026).seconds == 31 && repeated.totals(year:2026).pages.count == 2)
+        let back = ReadingArchive(owner:42,data:merged,origin:b)
+        log.record(d,book:"a",chapter:1,page:9,seconds:5)
+        let roundTrip = try! back.merged(into:log,owner:42,origin:a)
+        precondition(roundTrip.totals(year:2026).seconds == 36)
+        precondition((try? export.merged(into:log,owner:52,origin:b)) == nil)
         print("Activity checks passed")
     }
 }

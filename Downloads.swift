@@ -8,7 +8,15 @@ struct DownloadBatch:Codable,Identifiable {
     var pending:[Edition]
     var failed:[Edition] = []
     var message:String?
-    var ids:Set<Int> { Set(pending.map(\.id)) }
+    var expected:Set<Int>?
+    var ids:Set<Int> { expected ?? Set((pending + failed).map(\.id)) }
+    func progress(_ items:[SavedChapter]) -> BatchProgress {
+        var pages:[Int:(Int,Int,Int)] = [:]
+        for c in items where c.owner == owner && c.book.id == book.id {
+            pages[c.edition.id] = (c.done.count,c.leaves.count,c.failures.count)
+        }
+        return BatchProgress(ids:ids,pending:pending.count,errors:failed.count,pages:pages)
+    }
 }
 
 @MainActor final class DownloadQueue:ObservableObject {
@@ -22,11 +30,12 @@ struct DownloadBatch:Codable,Identifiable {
             batches = (try? JSONDecoder().decode([DownloadBatch].self,from:data)) ?? []
         }
     }
-    private func persist() {
-        try? JSONEncoder().encode(batches).write(to:file,options:.atomic)
+    @discardableResult private func persist() -> Bool {
+        do { try JSONEncoder().encode(batches).write(to:file,options:.atomic); return true }
+        catch { return false }
     }
     func waiting(_ owner:Int,_ slug:String) -> Set<Int> {
-        Set(batches.filter{$0.owner == owner && $0.book.id == slug}.flatMap{$0.pending.map(\.id)})
+        Set(batches.filter{$0.owner == owner && $0.book.id == slug}.flatMap{$0.ids})
     }
     func enqueue(_ api:Service,_ book:Book,_ choices:[Edition],_ mark:Mark?) {
         guard !Privacy.isOn else { return }
@@ -35,8 +44,19 @@ struct DownloadBatch:Codable,Identifiable {
         occupied.formUnion(Shelf.shared.items.filter{$0.owner == owner}.map{$0.edition.id})
         let fresh = choices.filter{occupied.insert($0.id).inserted}
         guard !fresh.isEmpty else { return }
-        batches.append(DownloadBatch(id:UUID(),owner:owner,book:book,baseline:mark,pending:fresh))
-        persist()
+        let before = batches
+        if let i = batches.firstIndex(where:{$0.owner == owner && $0.book.id == book.id && $0.failed.isEmpty}) {
+            let ids = batches[i].ids.union(fresh.map(\.id))
+            batches[i].expected = ids
+            batches[i].pending += fresh
+        } else {
+            batches.append(DownloadBatch(id:UUID(),owner:owner,book:book,baseline:mark,pending:fresh,expected:Set(fresh.map(\.id))))
+        }
+        guard persist() else {
+            batches = before
+            api.issue = "Не удалось записать очередь. Проверьте свободное место."
+            return
+        }
         wake(api)
     }
     func retry(_ id:UUID) {
@@ -48,13 +68,63 @@ struct DownloadBatch:Codable,Identifiable {
         persist()
         wake()
     }
-    func cancel(_ id:UUID) {
+    func cancel(_ id:UUID,owner:Int) {
+        guard let job = batches.first(where:{$0.id == id && $0.owner == owner}) else { return }
+        let ids = job.ids
         batches.removeAll{$0.id == id}
         persist()
-        wake()
+        let unfinished = Shelf.shared.items.filter {
+            $0.owner == owner && $0.book.id == job.book.id && ids.contains($0.edition.id) && !$0.complete
+        }
+        Shelf.shared.remove(Set(unfinished.map(\.id)),owner:owner)
+    }
+    func discard(_ removed:[SavedChapter],owner:Int,all:Bool) {
+        if all { batches.removeAll{$0.owner == owner} }
+        else {
+            let removedIDs = Set(removed.map{$0.edition.id})
+            for i in batches.indices.reversed() where batches[i].owner == owner {
+                let left = batches[i].ids.subtracting(removedIDs)
+                if left.isEmpty { batches.remove(at:i); continue }
+                if left.count == batches[i].ids.count { continue }
+                batches[i].expected = left
+                batches[i].pending.removeAll{removedIDs.contains($0.id)}
+                batches[i].failed.removeAll{removedIDs.contains($0.id)}
+                if batches[i].progress(Shelf.shared.items).complete { batches.remove(at:i) }
+            }
+        }
+        persist()
+    }
+    func refreshProgress() {
+        let shelf = Shelf.shared
+        guard shelf.restored else { return }
+        let current = service?.owner ?? Service().owner
+        var finished = [DownloadBatch]()
+        var display:DownloadActivity.ContentState?
+        for job in batches {
+            let p = job.progress(shelf.items)
+            if p.complete { finished.append(job) }
+            else if current == job.owner && display == nil && p.active {
+                display = .init(job:job.id,title:String(job.book.title.prefix(96)),percent:p.percent,done:p.done,total:p.count)
+            }
+        }
+        if !finished.isEmpty {
+            let previous = batches
+            let ids = Set(finished.map(\.id))
+            batches.removeAll{ids.contains($0.id)}
+            if !persist() { batches = previous }
+            else if UserDefaults.standard.bool(forKey:"offlineAlerts") && !Privacy.isOn {
+                for job in finished where job.owner == current {
+                    let count = job.ids.count
+                    let message = count == 1 ? "Глава доступна офлайн" : "Все главы скачаны · \(count)"
+                    Notices.send("batch."+job.id.uuidString,message,job.book.title)
+                }
+            }
+        }
+        IslandController.shared.show(Privacy.isOn ? nil : display)
     }
     func wake(_ api:Service? = nil) {
         if let api { service = api }
+        refreshProgress()
         guard !running,!Privacy.isOn,let service,!batches.isEmpty else { return }
         running = true
         Task {
@@ -76,18 +146,25 @@ struct DownloadBatch:Codable,Identifiable {
                         try shelf.add(owner,job.book,e,pages,mark:job.baseline)
                     } catch {
                         guard owner == service.owner,!Privacy.isOn else { return }
-                        if error is URLError { return }
+                        if error is URLError, let i = batches.firstIndex(where:{$0.id == job.id}) {
+                            batches[i].message = "Нет связи. Очередь сохранена."
+                            persist()
+                            return
+                        }
                         failure = error.localizedDescription
                     }
                 }
                 guard let i = batches.firstIndex(where:{$0.id == job.id}) else { continue }
+                guard batches[i].pending.first?.id == e.id else { continue }
+                if batches[i].expected == nil { let ids = batches[i].ids; batches[i].expected = ids }
                 batches[i].pending.removeFirst()
+                batches[i].message = nil
                 if let failure {
                     batches[i].failed.append(e)
                     batches[i].message = failure
                 }
-                if batches[i].pending.isEmpty && batches[i].failed.isEmpty { batches.remove(at:i) }
                 persist()
+                refreshProgress()
                 if failure != nil { try? await Task.sleep(for:.milliseconds(750)) }
                 else { try? await Task.sleep(for:.milliseconds(200)) }
             }
@@ -98,6 +175,7 @@ struct DownloadBatch:Codable,Identifiable {
 struct QueueStatus:View {
     @EnvironmentObject var api:Service
     @ObservedObject var queue = DownloadQueue.shared
+    @ObservedObject var shelf = Shelf.shared
     @State private var removing:UUID?
     @AppStorage("privateReading") var incognito = false
     var body:some View {
@@ -106,22 +184,23 @@ struct QueueStatus:View {
             ScrollView {
                 VStack(alignment:.leading,spacing:10) {
                     ForEach(jobs) { job in
+                        let p = job.progress(shelf.items)
                         VStack(alignment:.leading,spacing:5) {
                             Text(job.book.title).font(.headline).lineLimit(1)
-                            Text("В очереди \(job.pending.count) · Ошибок \(job.failed.count)").font(.caption).foregroundStyle(.secondary)
+                            Text("Готово \(p.done) из \(p.count) · \(p.percent)% · Ошибок \(p.failed)").font(.caption).foregroundStyle(.secondary)
                             if let text = job.message { Text(text).font(.caption).foregroundStyle(.orange).lineLimit(2) }
                             HStack {
                                 if !job.failed.isEmpty { Button("Повторить") { queue.retry(job.id) }.disabled(incognito) }
-                                else { Button("Продолжить") { queue.wake(api) }.disabled(incognito) }
+                                else if !job.pending.isEmpty { Button("Продолжить") { queue.wake(api) }.disabled(incognito) }
                                 Spacer()
-                                Button("Убрать из очереди",role:.destructive) { removing = job.id }
+                                Button("Остановить",role:.destructive) { removing = job.id }.tint(.red)
                             }.font(.subheadline)
                         }.padding(.horizontal)
                     }
                 }.padding(.vertical,8)
             }.frame(height:jobs.count == 1 && jobs.first?.message == nil ? 90 : 143).background(.thinMaterial)
-            .confirmationDialog("Убрать оставшиеся главы из очереди? Начатые и готовые загрузки сохранятся.",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),presenting:removing) { id in
-                Button("Убрать",role:.destructive) { queue.cancel(id) }
+            .confirmationDialog("Остановить загрузку? Скачанные главы останутся, незавершённые будут удалены.",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),titleVisibility:.visible,presenting:removing) { id in
+                Button("Остановить",role:.destructive) { queue.cancel(id,owner:api.owner) }
             }
         }
     }
