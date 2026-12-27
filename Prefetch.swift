@@ -46,7 +46,7 @@ actor PageBytes {
         ram.removeAllObjects()
         Artwork.http.configuration.urlCache?.removeAllCachedResponses()
     }
-    func get(_ url:URL) async throws -> Data {
+    func get(_ url:URL,wifiOnly:Bool = false) async throws -> Data {
         if url.isFileURL { return try Data(contentsOf:url,options:.mappedIfSafe) }
         if let data = ram.object(forKey:url as NSURL) { return data as Data }
         if let task = pending[url] { return try await task.value }
@@ -59,6 +59,7 @@ actor PageBytes {
         }
         let task = Task<Data,Error> {
             var request = URLRequest(url:url)
+            if wifiOnly { request.allowsCellularAccess = false }
             request.setValue("https://mangalib.org/",forHTTPHeaderField:"Referer")
             let (bytes,response) = try await Artwork.http.data(for:request)
             guard (response as? HTTPURLResponse)?.statusCode == 200,
@@ -96,5 +97,36 @@ actor PageBytes {
     nonisolated static func credit(_ leaf:Leaf) async -> Bool {
         guard !Task.isCancelled, let data = try? await shared.get(leaf.url), !Task.isCancelled else { return false }
         return CreditOCR.check(data)
+    }
+}
+
+// The view owns one speculative request. Taking it transfers ownership to open().
+@MainActor final class NextChapter:ObservableObject {
+    private var id:Int?
+    private var task:Task<[Leaf],Error>?
+    func cancel() {
+        task?.cancel()
+        task = nil
+        id = nil
+    }
+    func take(_ choice:Edition) -> Task<[Leaf],Error>? {
+        guard id == choice.id, !Privacy.isOn else { cancel(); return nil }
+        defer { task = nil; id = nil }
+        return task
+    }
+    func prepare(_ api:Service,_ book:Book,_ choice:Edition,_ owner:Int) async {
+        guard !Task.isCancelled, !Privacy.isOn, owner == api.owner else { return }
+        cancel()
+        id = choice.id
+        let wifi = DownloadPolicy.wifiOnly
+        let request = Task(priority:.utility) { try await api.pages(book,choice,wifiOnly:wifi) }
+        task = request
+        guard let pages = try? await request.value, !Task.isCancelled else { return }
+        // One lane leaves the three other connections for the current chapter.
+        for leaf in pages {
+            guard !Task.isCancelled, id == choice.id, owner == api.owner, !Privacy.isOn,
+                  !wifi || Shelf.shared.wireless else { break }
+            _ = try? await PageBytes.shared.get(leaf.url,wifiOnly:wifi)
+        }
     }
 }

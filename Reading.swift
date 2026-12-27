@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 struct ReadingStart:Identifiable {
@@ -350,6 +351,13 @@ struct Reader:View {
     @AppStorage("hideCredits") private var filter = false
     @StateObject private var writer = ProgressWriter()
     @StateObject private var meter = ReadingMeter()
+    @StateObject private var ahead = NextChapter()
+    @AppStorage("reader.noPrefetch") private var noPrefetch = false
+    @AppStorage("downloads.wifi") private var wifiOnly = false
+    @State private var startedReading:Int?
+    @State private var completedFile:UUID?
+    @State private var openedFile:UUID?
+    @State private var canPrefetch = false
     @State private var edition:Edition?
     @State private var leaves:[Leaf] = []
     @State private var spot = Spot(0,1)
@@ -382,6 +390,7 @@ struct Reader:View {
     func change(_ place:Spot,_ loaded:Bool) {
         guard alive, edition?.id == place.item, let e = edition else { return }
         ready = loaded
+        if loaded && startedReading != e.id { startedReading = e.id }
         if !loaded { meter.stop() }
         spot = place
         guard loaded, !incognito, owner == api.owner else { return }
@@ -398,10 +407,24 @@ struct Reader:View {
             if !adding { writer.offer(api,book,$mark,e,place,leaves.count) }
         }
     }
+    func reachedEnd(_ current:Edition) {
+        guard alive, edition?.id == current.id, owner == api.owner, !incognito,
+              DownloadPolicy.autoDelete, let openedFile else { return }
+        completedFile = openedFile
+    }
+    func removeFinishedCopy() {
+        defer { completedFile = nil; openedFile = nil }
+        guard let id = completedFile, !incognito, owner == api.owner, DownloadPolicy.autoDelete,
+              let e = edition, Shelf.shared.entry(owner,e)?.id == id else { return }
+        Shelf.shared.remove([id],owner:owner)
+    }
     func open(_ choice:Edition,_ from:Spot? = nil) {
         guard !loading, !adding else { return }
         meter.stop()
         persist()
+        removeFinishedCopy()
+        startedReading = nil
+        let prepared = ahead.take(choice)
         lastRead = nil
         edition = choice
         leaves = []
@@ -418,9 +441,10 @@ struct Reader:View {
             defer { loading = false }
             do {
                 let pages:[Leaf]
-                if let job = Shelf.shared.entry(owner,choice), job.complete { pages = job.local; offlineBaseline = job.baseline }
+                if let job = Shelf.shared.entry(owner,choice), job.complete { prepared?.cancel(); pages = job.local; openedFile = job.id; offlineBaseline = job.baseline }
                 else if offline { throw Problem("Эта глава не загружена.") }
-                else { pages = try await api.pages(book,choice) }
+                else if let prepared, let cached = try? await prepared.value { pages = cached }
+                else { try Task.checkCancellation(); pages = try await api.pages(book,choice) }
                 try Task.checkCancellation()
                 guard owner == api.owner else { throw Problem("Профиль изменился. Откройте главу заново.") }
                 spot = position
@@ -451,7 +475,7 @@ struct Reader:View {
         ZStack {
             Color(uiColor:.systemBackground).ignoresSafeArea()
             if let e = edition, !leaves.isEmpty, !checkingFirst {
-                PageCanvas(leaves:visible,mode:mode,start:spot,jump:jump,changed:change,tap:{bars.toggle()},next:{
+                PageCanvas(leaves:visible,mode:mode,start:spot,jump:jump,changed:change,reachedEnd:{reachedEnd(e)},tap:{bars.toggle()},next:{
                     if !noAdvance, edition?.id == e.id, requestTarget == nil, let next = e.neighbor(1,in:list) { navigate(next) }
                 })
                 .id("\(e.id)-\(mode)").ignoresSafeArea()
@@ -467,6 +491,16 @@ struct Reader:View {
         }
         .statusBarHidden(!bars)
         .onAppear { alive = true; if edition == nil { owner = api.owner; open(start.edition,start.spot) } }
+        .onReceive(Shelf.shared.$wireless.removeDuplicates()) { canPrefetch = $0 }
+        .task(id:"\(startedReading ?? -1).\(incognito).\(noPrefetch).\(phase == .active).\(wifiOnly && !canPrefetch).\(api.owner)",priority:.utility) {
+            guard !offline, !incognito, !noPrefetch, phase == .active, !wifiOnly || canPrefetch,
+                  let e = edition, startedReading == e.id, owner == api.owner,
+                  let next = e.neighbor(1,in:list), Shelf.shared.entry(owner,next) == nil else {
+                ahead.cancel()
+                return
+            }
+            await ahead.prepare(api,book,next,owner)
+        }
         .task(id:leaves.first?.id) {
             if let first = leaves.first, !first.url.isFileURL {
                 await PageBytes.warm(leaves,from:spot.page)
@@ -506,7 +540,9 @@ struct Reader:View {
             meter.stop()
             alive = false
             fetch?.cancel()
+            ahead.cancel()
             persist()
+            removeFinishedCopy()
             if incognito { Task { await PageBytes.shared.releaseMemory() } }
         }
         .alert("Сохранить на MangaLib?",isPresented:$confirm) {

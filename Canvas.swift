@@ -91,6 +91,7 @@ struct PageCanvas:UIViewRepresentable {
     let start:Spot
     let jump:Int
     let changed:(Spot,Bool)->Void
+    let reachedEnd:()->Void
     let tap:()->Void
     let next:()->Void
     func makeUIView(context:Context) -> PageStrip { PageStrip(self) }
@@ -111,6 +112,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     private var size = CGSize.zero
     private var last:Spot
     private var lastReady:Bool?
+    private var sentEnd = false
     private var layingOut = false
     init(_ input:PageCanvas) {
         model = input
@@ -135,6 +137,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
               PageRules.next(mode:model.mode,x:contentOffset.x,y:contentOffset.y,
                   endX:contentSize.width-bounds.width,endY:contentSize.height-bounds.height) else { return }
         if last.page != end.page { model.changed(Spot(last.item,end.page,end.id),true) }
+        model.reachedEnd()
         model.next()
     }
     func rebuild() {
@@ -201,6 +204,12 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         }
         let progress = vertical ? max(0,min(1,(bounds.minY-boxes[i].minY)/boxes[i].height)) : 0
         let ready = active[i]?.picture.image != nil
+        if !sentEnd, let final = boxes.last, active[boxes.count-1]?.picture.image != nil,
+           vertical ? bounds.maxY >= final.maxY-1 : abs(bounds.midX-final.midX) < 1 {
+            sentEnd = true
+            let action = model.reachedEnd
+            DispatchQueue.main.async { action() }
+        }
         let spot = Spot(model.start.item,model.leaves[i].page,model.leaves[i].id,Double(progress))
         if lastReady != ready || spot.page != last.page || spot.fraction != last.fraction {
             last = spot

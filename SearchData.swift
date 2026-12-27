@@ -1,5 +1,26 @@
 import Foundation
 
+struct CatalogFilters:Hashable {
+    var genres = Set<Int>()
+    var types = Set<Int>()
+    var status = Set<Int>()
+    var anyGenre = false
+    var count:Int { genres.count + types.count + status.count }
+    var items:[URLQueryItem] {
+        var result:[URLQueryItem] = []
+        for (key,ids) in [("genres",genres),("types",types),("status",status)] {
+            for id in ids.sorted() { result.append(URLQueryItem(name:key+"[]",value:String(id))) }
+        }
+        if genres.count > 1 { result.append(URLQueryItem(name:"genres_soft_search",value:anyGenre ? "1" : "0")) }
+        return result
+    }
+}
+struct CatalogQuery:Hashable {
+    let phrase:String
+    let filters:CatalogFilters
+    var empty:Bool { phrase.isEmpty && filters.count == 0 }
+}
+
 struct SearchLayout {
     let count:Int
     let inset:CGFloat
@@ -79,6 +100,14 @@ enum SearchText {
         precondition(SearchText.rank(["name":"Ёж"],term:"еж") == 0)
         precondition(SearchLayout(width:393,list:false,accessibility:false,columns:2).count == 2)
         precondition(SearchLayout(width:393,list:false,accessibility:true,columns:2).count == 1)
+        var filters = CatalogFilters()
+        precondition(CatalogQuery(phrase:"",filters:filters).empty && filters.items.isEmpty)
+        filters.genres = [69,34]; filters.types = [5]; filters.status = [2]; filters.anyGenre = true
+        precondition(!CatalogQuery(phrase:"",filters:filters).empty && filters.count == 4)
+        precondition(filters.items.map(\.name) == ["genres[]","genres[]","types[]","status[]","genres_soft_search"])
+        precondition(filters.items.compactMap(\.value) == ["34","69","5","2","1"])
+        filters.genres = []
+        precondition(filters.items.count == 2)
         print("Search checks passed")
     }
 }

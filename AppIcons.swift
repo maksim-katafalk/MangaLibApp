@@ -77,8 +77,21 @@ import ImageIO
 }
 #else
 import SwiftUI
+@MainActor enum ChosenIcon {
+    private static let preference = "icon.confirmed"
+    static var name:String {
+        if let stored = UserDefaults.standard.string(forKey:preference),
+           palettes.contains(where:{$0.name == stored}) { return stored }
+        let current = UIApplication.shared.alternateIconName ?? ""
+        return palettes.first(where: { $0.name == current || $0.name+"60" == current })?.name ?? "Icon"
+    }
+    static func confirm(_ key:String) {
+        UserDefaults.standard.set(key,forKey:preference)
+        IslandController.shared.iconChanged()
+    }
+}
 struct IconPicker:View {
-    @State private var active = UIApplication.shared.alternateIconName ?? "Icon"
+    @State private var active = ChosenIcon.name
     @State private var changing = false
     @State private var error = false
     @Environment(\.scenePhase) private var phase
@@ -98,8 +111,13 @@ struct IconPicker:View {
             DispatchQueue.main.async {
                 changing = false
                 error = problem != nil
-                if let problem { EventLog.shared.write(.app,"Ошибка смены иконки",error:problem) }
-                active = UIApplication.shared.alternateIconName ?? "Icon"
+                if let problem {
+                    EventLog.shared.write(.app,"Ошибка смены иконки",error:problem)
+                } else {
+                    // SpringBoard can still report the old name during the callback.
+                    ChosenIcon.confirm(key)
+                    active = key
+                }
             }
         }
     }
@@ -118,8 +136,8 @@ struct IconPicker:View {
                     }.frame(minHeight:68).contentShape(Rectangle())
                 }.disabled(changing).accessibilityAddTraits(active == entry.name ? .isSelected : [])
             }
-        }.scrollContentBackground(.hidden).background(Color(uiColor:.systemBackground)).navigationTitle("Иконка приложения").navigationBarTitleDisplayMode(.inline)
-        .onChange(of:phase) { _,state in if state == .active { active = UIApplication.shared.alternateIconName ?? "Icon" } }
+        }.navigationTitle("Иконка приложения").navigationBarTitleDisplayMode(.inline)
+        .onChange(of:phase) { _,state in if state == .active && !changing { active = ChosenIcon.name } }
         .alert("Не удалось сменить иконку",isPresented:$error) { Button("Закрыть") {} } message: { Text("Проверьте, сохранил ли установщик дополнительные иконки при подписи.") }
     }
 }

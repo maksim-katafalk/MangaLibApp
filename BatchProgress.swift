@@ -1,5 +1,16 @@
 import Foundation
 
+enum DownloadPolicy {
+    static var wifiOnly:Bool { UserDefaults.standard.bool(forKey:"downloads.wifi") }
+    static var parallel:Bool { !UserDefaults.standard.bool(forKey:"downloads.serial") }
+    static var background:Bool { !UserDefaults.standard.bool(forKey:"downloads.foreground") }
+    static var compress:Bool { UserDefaults.standard.bool(forKey:"downloads.compress") }
+    static var autoDelete:Bool { UserDefaults.standard.bool(forKey:"downloads.deleteRead") }
+    static func allowed(wifi:Bool,inBackground:Bool) -> Bool {
+        (!wifiOnly || wifi) && (background || !inBackground)
+    }
+}
+
 struct BatchProgress {
     let count:Int
     var done = 0, failed = 0, percent = 0
@@ -32,6 +43,14 @@ struct BatchProgress {
         let finished = BatchProgress(ids:ids,pending:0,errors:0,pages:[2:(10,10,0),7:(1,1,0),3:(10,10,0)])
         precondition(finished.complete && finished.percent == 100 && finished.done == 3)
         precondition(!BatchProgress(ids:[],pending:0,errors:0,pages:[:]).complete)
+        UserDefaults.standard.set(true,forKey:"downloads.wifi")
+        UserDefaults.standard.set(true,forKey:"downloads.foreground")
+        precondition(DownloadPolicy.allowed(wifi:true,inBackground:false))
+        precondition(!DownloadPolicy.allowed(wifi:false,inBackground:false))
+        precondition(!DownloadPolicy.allowed(wifi:true,inBackground:true))
+        UserDefaults.standard.removeObject(forKey:"downloads.wifi")
+        UserDefaults.standard.removeObject(forKey:"downloads.foreground")
+        precondition(DownloadPolicy.allowed(wifi:false,inBackground:true))
         print("Batch checks passed")
     }
 }

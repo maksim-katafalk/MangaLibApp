@@ -129,24 +129,26 @@ struct DownloadBatch:Codable,Identifiable {
     }
     func wake(_ api:Service? = nil) {
         if let api { service = api }
+        let storage = Shelf.shared
+        storage.schedule()
         refreshProgress()
-        guard !running,!Privacy.isOn,let service,!batches.isEmpty else { return }
+        guard storage.restored, storage.permitted, !running,!Privacy.isOn,let service,!batches.isEmpty else { return }
         running = true
         Task {
             defer { running = false }
-            while !Privacy.isOn {
+            while storage.permitted {
                 let owner = service.owner
                 guard !service.hasLogin || service.user != nil,
                       let job = batches.first(where:{$0.owner == owner && !$0.pending.isEmpty}),
                       let e = job.pending.first else { return }
                 let shelf = Shelf.shared
                 let busy = shelf.items.filter{$0.owner == owner && $0.done.count + $0.failures.count < $0.leaves.count}
-                if busy.count >= 2 { return }
+                if busy.count >= (DownloadPolicy.parallel ? 2 : 1) { return }
                 var failure:String?
                 if shelf.entry(owner,e) == nil {
                     do {
-                        let pages = try await service.pages(job.book,e)
-                        guard !Privacy.isOn, owner == service.owner else { return }
+                        let pages = try await service.pages(job.book,e,wifiOnly:DownloadPolicy.wifiOnly)
+                        guard storage.permitted, owner == service.owner else { return }
                         guard batches.contains(where:{$0.id == job.id}) else { continue }
                         try shelf.add(owner,job.book,e,pages,mark:job.baseline)
                     } catch {
@@ -194,7 +196,8 @@ struct QueueStatus:View {
                         VStack(alignment:.leading,spacing:5) {
                             Text(job.book.title).font(.headline).lineLimit(1)
                             Text("Готово \(p.done) из \(p.count) · \(p.percent)% · Ошибок \(p.failed)").font(.caption).foregroundStyle(.secondary)
-                            if let text = job.message { Text(text).font(.caption).foregroundStyle(.orange).lineLimit(2) }
+                            if DownloadPolicy.wifiOnly && !shelf.wireless { Text("Ожидание Wi-Fi").font(.caption).foregroundStyle(.secondary) }
+                            else if let text = job.message { Text(text).font(.caption).foregroundStyle(.orange).lineLimit(2) }
                             HStack {
                                 if !job.failed.isEmpty { Button("Повторить") { queue.retry(job.id) }.disabled(incognito) }
                                 else if !job.pending.isEmpty { Button("Продолжить") { queue.wake(api) }.disabled(incognito) }

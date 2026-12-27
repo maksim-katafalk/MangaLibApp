@@ -326,12 +326,13 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         session = next
         do { try next.save(); warning = nil } catch { EventLog.shared.write(.account,"Не удалось сохранить сессию",error:error); warning = error.localizedDescription }
     }
-    func request(_ path: String, query: [String:String] = [:], body: Object? = nil, auth: Bool = true, retry: Bool = true, fields:[String] = []) async throws -> Object {
+    func request(_ path: String, query: [String:String] = [:], body: Object? = nil, auth: Bool = true, retry: Bool = true, fields:[String] = [], extra:[URLQueryItem] = [], wifiOnly:Bool = false) async throws -> Object {
         guard let base = URL(string:"https://api.cdnlibs.org/api"+path), base.host == "api.cdnlibs.org" else { throw Problem("Неверный адрес запроса.") }
         let epoch = generation
         let sent = session?.access
-        let items = query.map{URLQueryItem(name:$0.key,value:$0.value)} + fields.map{URLQueryItem(name:"fields[]",value:$0)}
+        let items = extra + query.map{URLQueryItem(name:$0.key,value:$0.value)} + fields.map{URLQueryItem(name:"fields[]",value:$0)}
         var r = URLRequest(url:items.isEmpty ? base : base.appending(queryItems:items),cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:22)
+        if wifiOnly { r.allowsCellularAccess = false }
         r.allHTTPHeaderFields = ["Accept":"application/json","Site-Id":"1","Referer":"https://mangalib.org/","Origin":"https://mangalib.org"]
         if auth {
             guard let s = session else { throw Problem("Нужно войти снова.") }
@@ -365,7 +366,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
                     try await task.value
                 }
             }
-            return try await request(path,query:query,body:body,auth:true,retry:false,fields:fields)
+            return try await request(path,query:query,body:body,auth:true,retry:false,fields:fields,extra:extra,wifiOnly:wifiOnly)
         }
         let stage: String
         switch path {

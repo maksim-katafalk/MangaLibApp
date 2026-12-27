@@ -83,7 +83,7 @@ struct LayoutOptions:View {
                 }
             }
         }.navigationTitle(chapters ? "Список глав" : "Отображение поиска")
-        .navigationBarTitleDisplayMode(.inline).scrollContentBackground(.hidden).background(Color(uiColor:.systemBackground))
+        .navigationBarTitleDisplayMode(.inline)
     }
     func mini(_ count:Int) -> some View {
         VStack(spacing:2) {
@@ -130,6 +130,7 @@ struct ChapterPreview:View {
 
 struct ReadingLayoutOptions:View {
     @AppStorage("reader.mode") private var mode = 0
+    @AppStorage("reader.noPrefetch") private var noPrefetch = false
     @AppStorage("noAdvance") private var noAdvance = false
     @AppStorage("accent") private var accent = Accent.standard
     @Environment(\.dynamicTypeSize) private var size
@@ -186,9 +187,14 @@ struct ReadingLayoutOptions:View {
             } footer: {
                 Text("После последней страницы пролистайте ещё раз, чтобы открыть следующую главу. Кнопки перехода доступны в любом режиме.")
             }
+            Section {
+                Toggle("Предзагрузка следующей главы",isOn:Binding(get:{!noPrefetch},set:{noPrefetch = !$0}))
+            } footer: {
+                Text("После открытия первой страницы следующая глава начнёт загружаться в кеш. Предзагрузка расходует трафик и отключена при чтении офлайн и в приватном режиме.")
+            }
         }
         .toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
         .navigationTitle("Режим чтения").navigationBarTitleDisplayMode(.inline)
-        .scrollContentBackground(.hidden).background(Color(uiColor:.systemBackground))
+
     }
 }

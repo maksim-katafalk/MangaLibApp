@@ -24,7 +24,7 @@ enum Notices {
 
 final class LifeCycle:NSObject,UIApplicationDelegate,UNUserNotificationCenterDelegate {
     static let refreshID = "io.github.maksim-katafalk.MangaLibApp.updates"
-    static var finish:(()->Void)?
+    static var finish:[String:()->Void] = [:]
     static func plan() {
         let scheduler = BGTaskScheduler.shared
         scheduler.cancel(taskRequestWithIdentifier:refreshID)
@@ -47,9 +47,8 @@ final class LifeCycle:NSObject,UIApplicationDelegate,UNUserNotificationCenterDel
         return true
     }
     func application(_ application:UIApplication,handleEventsForBackgroundURLSession identifier:String,completionHandler:@escaping ()->Void) {
-        guard identifier == Transfer.identifier else { completionHandler(); return }
-        Self.finish = completionHandler
-        _ = Transfer.shared.session
+        guard Transfer.shared.backgrounds.contains(where:{$0.configuration.identifier == identifier}) else { completionHandler(); return }
+        Self.finish[identifier] = completionHandler
     }
     func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler completionHandler:@escaping (UNNotificationPresentationOptions)->Void) {
         completionHandler([.banner,.sound])
@@ -151,21 +150,51 @@ struct SavedChapter:Codable,Identifiable {
 final class Transfer:NSObject,URLSessionDownloadDelegate {
     static let shared = Transfer()
     static let identifier = (Bundle.main.bundleIdentifier ?? "MangaLib")+".offline.v1"
-    lazy var session:URLSession = {
-        let config = URLSessionConfiguration.background(withIdentifier:Self.identifier)
-        config.sessionSendsLaunchEvents = true
+    private let queue:OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 1
+        return q
+    }()
+    private func make(_ id:String?,wifi:Bool) -> URLSession {
+        let config:URLSessionConfiguration
+        if let id {
+            config = .background(withIdentifier:id)
+            config.sessionSendsLaunchEvents = true
+            config.isDiscretionary = false
+        } else { config = .ephemeral }
+        config.allowsCellularAccess = !wifi
         config.httpMaximumConnectionsPerHost = 4
         config.httpShouldSetCookies = false
         config.urlCache = nil
-        config.isDiscretionary = false
-        let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = 1
         return URLSession(configuration:config,delegate:self,delegateQueue:queue)
-    }()
+    }
+    lazy var backgrounds = [make(Self.identifier,wifi:false),make(Self.identifier+".wifi",wifi:true)]
+    lazy var foregrounds = [make(nil,wifi:false),make(nil,wifi:true)]
+    @MainActor var selected:URLSession {
+        (DownloadPolicy.background ? backgrounds : foregrounds)[DownloadPolicy.wifiOnly ? 1 : 0]
+    }
     static func decode(_ task:URLSessionTask) -> (UUID,Int)? {
         let split = (task.taskDescription ?? "").components(separatedBy:":")
         guard split.count == 2, let key = UUID(uuidString:split[0]),let index = Int(split[1]) else { return nil }
         return (key,index)
+    }
+    // Work on the serial delegate queue, retaining the original on any failure.
+    private static func smallerCopy(_ source:CGImageSource,_ original:URL,_ file:URL) -> Bool {
+        guard CGImageSourceGetCount(source) == 1,
+              let props = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int,
+              w > 0, h > 0, w <= 8192, h <= 8192, w*h <= 8_000_000,
+              (props[kCGImagePropertyOrientation] as? Int ?? 1) == 1,
+              let size = try? original.resourceValues(forKeys:[.fileSizeKey]).fileSize, size > 65536,
+              let image = CGImageSourceCreateImageAtIndex(source,0,nil),
+              [.none,.noneSkipFirst,.noneSkipLast].contains(image.alphaInfo) else { return false }
+        let data = NSMutableData()
+        guard let output = CGImageDestinationCreateWithData(data,"public.jpeg" as CFString,1,nil) else { return false }
+        CGImageDestinationAddImage(output,image,[kCGImageDestinationLossyCompressionQuality:0.87] as CFDictionary)
+        guard CGImageDestinationFinalize(output), data.length < size*95/100,
+              let check = CGImageSourceCreateWithData(data,nil), CGImageSourceGetStatus(check) == .statusComplete,
+              CGImageSourceGetCount(check) == 1 else { return false }
+        do { try (data as Data).write(to:file,options:.atomic); return true } catch { return false }
     }
     func urlSession(_ session:URLSession,downloadTask:URLSessionDownloadTask,didFinishDownloadingTo location:URL) {
         guard let (key,index) = Self.decode(downloadTask) else { return }
@@ -176,22 +205,22 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
            let source = CGImageSourceCreateWithURL(location as CFURL,nil), CGImageSourceGetCount(source) > 0,
            CGImageSourceGetStatus(source) == .statusComplete {
             do {
-                try FileManager.default.moveItem(at:location,to:file)
+                if !DownloadPolicy.compress || !Self.smallerCopy(source,location,file) {
+                    try FileManager.default.moveItem(at:location,to:file)
+                }
                 success = true
             } catch { success = FileManager.default.fileExists(atPath:file.path) }
         }
         let ok = success
-        DispatchQueue.main.async { Shelf.shared.arrived(key,index,ok) }
+        DispatchQueue.main.async { Shelf.shared.arrived(key,index,ok,downloadTask) }
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?) {
         guard error != nil, let (key,index) = Self.decode(task) else { return }
-        DispatchQueue.main.async { Shelf.shared.arrived(key,index,false) }
+        DispatchQueue.main.async { Shelf.shared.arrived(key,index,false,task) }
     }
     func urlSessionDidFinishEvents(forBackgroundURLSession session:URLSession) {
         DispatchQueue.main.async {
-            let handler = LifeCycle.finish
-            LifeCycle.finish = nil
-            handler?()
+            if let id = session.configuration.identifier { LifeCycle.finish.removeValue(forKey:id)?() }
         }
     }
 }
@@ -200,6 +229,11 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
     static let shared = Shelf()
     @Published var items:[SavedChapter] = []
     private(set) var restored = false
+    @Published var wireless = false
+    private var running:[String:URLSessionTask] = [:]
+    var permitted:Bool {
+        DownloadPolicy.allowed(wifi:wireless,inBackground:UIApplication.shared.applicationState == .background) && !Privacy.isOn
+    }
     private let manifest = SavedChapter.root.appendingPathComponent("index.json")
     private let fs = FileManager.default
     init() {
@@ -211,28 +245,29 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
         if let data = try? Data(contentsOf:manifest) {
             items = (try? JSONDecoder().decode([SavedChapter].self,from:data)) ?? []
         }
-        let initial = Set(items.map(\.id))
-        Transfer.shared.session.getAllTasks { tasks in
-            let active = Set(tasks.compactMap(\.taskDescription))
-            DispatchQueue.main.async {
-                for i in self.items.indices where initial.contains(self.items[i].id) {
-                    let chapter = self.items[i]
-                    var restored = chapter
-                    for j in chapter.leaves.indices {
-                        if self.fs.fileExists(atPath:SavedChapter.file(chapter.id,j).path) {
-                            restored.done.insert(j)
-                            restored.failures.remove(j)
-                        } else if !active.contains("\(chapter.id.uuidString):\(j)") {
-                            restored.done.remove(j)
-                            restored.failures.insert(j)
-                        }
-                    }
-                    self.items[i] = restored
+        Task { @MainActor in
+            for session in Transfer.shared.backgrounds {
+                let tasks = await session.allTasks
+                for task in tasks {
+                    guard let (key,j) = Transfer.decode(task), let tag = task.taskDescription,
+                          let item = items.first(where:{$0.id == key}), item.leaves.indices.contains(j),
+                          !item.done.contains(j), task.state != .completed, task.state != .canceling else { continue }
+                    running[tag] = task
                 }
-                self.save()
-                self.restored = true
-                DownloadQueue.shared.wake()
             }
+            for i in items.indices {
+                var chapter = items[i]
+                for j in chapter.leaves.indices {
+                    if fs.fileExists(atPath:SavedChapter.file(chapter.id,j).path) {
+                        chapter.done.insert(j)
+                        chapter.failures.remove(j)
+                    } else if chapter.done.remove(j) != nil { chapter.failures.insert(j) }
+                }
+                items[i] = chapter
+            }
+            save()
+            restored = true
+            DownloadQueue.shared.wake()
         }
     }
     @discardableResult private func save() -> Bool {
@@ -256,26 +291,49 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
         try fs.createDirectory(at:chapter.folder,withIntermediateDirectories:true)
         items.insert(chapter,at:0)
         guard save() else { items.removeFirst(); throw Problem("Не удалось сохранить список загрузок.") }
-        enqueue(chapter,Array(pages.indices))
+        schedule()
     }
-    func enqueue(_ chapter:SavedChapter,_ indices:[Int]) {
-        for j in indices {
-            var r = URLRequest(url:chapter.leaves[j].url)
-            r.setValue("https://mangalib.org/",forHTTPHeaderField:"Referer")
-            let task = Transfer.shared.session.downloadTask(with:r)
-            task.taskDescription = "\(chapter.id.uuidString):\(j)"
-            task.resume()
+    func policyChanged() {
+        // Keep completed files. Resubmit only unfinished pages using the new session.
+        for task in running.values { task.cancel() }
+        running.removeAll()
+        DownloadQueue.shared.wake()
+    }
+    func schedule() {
+        guard restored else { return }
+        let allowed = permitted
+        for task in running.values {
+            if allowed && task.state == .suspended { task.resume() }
+            if !allowed && task.state == .running { task.suspend() }
+        }
+        guard allowed else { return }
+        let parallel = DownloadPolicy.parallel
+        for chapter in items.reversed() where !chapter.complete {
+            for j in chapter.leaves.indices where !chapter.done.contains(j) && !chapter.failures.contains(j) {
+                if !parallel && !running.isEmpty { return }
+                let tag = "\(chapter.id.uuidString):\(j)"
+                guard running[tag] == nil else { continue }
+                var r = URLRequest(url:chapter.leaves[j].url)
+                r.allowsCellularAccess = !DownloadPolicy.wifiOnly
+                r.setValue("https://mangalib.org/",forHTTPHeaderField:"Referer")
+                let task = Transfer.shared.selected.downloadTask(with:r)
+                task.taskDescription = tag
+                running[tag] = task
+                task.resume()
+            }
         }
     }
     func retry(_ chapter:SavedChapter) {
         guard let i = items.firstIndex(where:{$0.id == chapter.id}), !Privacy.isOn else { return }
-        let retry = Array(items[i].failures)
         items[i].failures.removeAll()
         save()
-        enqueue(chapter,retry)
         DownloadQueue.shared.wake()
     }
-    func arrived(_ key:UUID,_ index:Int,_ success:Bool) {
+    func arrived(_ key:UUID,_ index:Int,_ success:Bool,_ task:URLSessionTask) {
+        let tag = "\(key.uuidString):\(index)"
+        if restored && running[tag] !== task { return }
+        running.removeValue(forKey:tag)
+        defer { if !DownloadPolicy.parallel { schedule() } }
         guard let i = items.firstIndex(where:{$0.id == key}),items[i].leaves.indices.contains(index), !items[i].done.contains(index) else { return }
         if success {
             items[i].done.insert(index)
@@ -295,9 +353,10 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
         DownloadQueue.shared.discard(removed,owner:owner,all:all)
         save()
         if !keys.isEmpty {
-            Transfer.shared.session.getAllTasks { tasks in
-                for t in tasks {
-                    if let (key,_) = Transfer.decode(t), keys.contains(key) { t.cancel() }
+            for (tag,task) in running {
+                if let (key,_) = Transfer.decode(task), keys.contains(key) {
+                    task.cancel()
+                    running.removeValue(forKey:tag)
                 }
             }
             let folders = removed.map(\.folder)
@@ -310,8 +369,8 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
 }
 
 extension Service {
-    func pages(_ book:Book,_ choice:Edition) async throws -> [Leaf] {
-        let answer = try await request("/manga/\(book.id)/chapter",query:choice.query,auth:user != nil && !Privacy.isOn)
+    func pages(_ book:Book,_ choice:Edition,wifiOnly:Bool = false) async throws -> [Leaf] {
+        let answer = try await request("/manga/\(book.id)/chapter",query:choice.query,auth:user != nil && !Privacy.isOn,wifiOnly:wifiOnly)
         guard let d = answer["data"] as? Object, number(d["id"]) == choice.id,
               (d["restricted_view"] as? Object)?["is_open"] as? Bool != false,
               let pages = d["pages"] as? [Object], !pages.isEmpty else { throw Problem("Глава недоступна. Проверьте её на MangaLib.") }

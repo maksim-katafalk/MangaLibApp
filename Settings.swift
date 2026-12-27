@@ -17,7 +17,7 @@ struct HistoryView:View {
             }.swipeActions {
                 Button("Удалить",role:.destructive) { OfflineSync.shared.forget(api.owner,item.id); Visit.erase(api.owner,book:item.id); refresh() }.tint(.red)
             }
-        }.scrollContentBackground(.hidden).background(Color(uiColor:.systemBackground))
+        }
         .overlay {
             if items.isEmpty {
                 ContentUnavailableView(incognito ? "Приватный режим" : "Здесь появятся прочитанные тайтлы",systemImage:incognito ? "eye.slash" : "clock",description:Text(incognito ? "История скрыта, прогресс не сохраняется." : "История хранится только на устройстве."))
@@ -304,6 +304,7 @@ struct SettingsView:View {
             Section {
                 if !incognito { LabeledContent("Тайтлов в истории",value:String(Visit.list(api.owner).count)) }
                 NavigationLink { OfflineView() } label: { Label("Загрузки",systemImage:"arrow.down.circle").foregroundStyle(chosen) }
+                NavigationLink { DownloadSettings() } label: { Label("Настройки загрузок",systemImage:"slider.horizontal.3") }
                 Button("Очистить кеш · \(ByteCountFormatter.string(fromByteCount:Int64(cache),countStyle:.file))") {
                     Task { await PageBytes.shared.clear(); cache = await PageBytes.shared.size() }
                 }
@@ -312,7 +313,7 @@ struct SettingsView:View {
                 NavigationLink { LogView() } label: { Label("Журнал событий",systemImage:"doc.text.magnifyingglass") }
             } footer: { Text(EventLog.version).frame(maxWidth:.infinity,alignment:.center).padding(.top,6) }
         }.toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
-        .scrollContentBackground(.hidden).background(Color(uiColor:.systemBackground))
+
         .navigationTitle("Настройки").task { cache = await PageBytes.shared.size() }
         .onChange(of:manualOnly) { _,manual in if manual { OfflineSync.shared.forget(api.owner) } }
         .alert("Выйти из аккаунта?",isPresented:$confirmLogout) {
@@ -322,6 +323,80 @@ struct SettingsView:View {
         .alert("Разрешите уведомления в настройках iOS",isPresented:$denied) {
             Button("Настройки") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) }
             Button("Закрыть",role:.cancel) {}
+        }
+    }
+}
+
+private struct DownloadSettings:View {
+    @EnvironmentObject private var api:Service
+    @ObservedObject private var shelf = Shelf.shared
+    @AppStorage("downloads.wifi") private var wifi = false
+    @AppStorage("downloads.foreground") private var foreground = false
+    @AppStorage("downloads.serial") private var serial = false
+    @AppStorage("downloads.deleteRead") private var deleteRead = false
+    @AppStorage("downloads.compress") private var compress = false
+    @AppStorage("accent") private var accent = Accent.standard
+    @State private var bytes:Int64?
+    @State private var confirm = false
+    private var saved:[SavedChapter] { shelf.items.filter { $0.owner == api.owner && $0.complete } }
+    private var usage:String {
+        guard let bytes else { return "…" }
+        return bytes == 0 ? "0 КБ" : ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file)
+    }
+    private func size(_ entries:[SavedChapter]) async {
+        let files = entries.map { ($0.id,$0.leaves.count) }
+        let count = await Task.detached(priority:.utility) { () -> Int64 in
+            var total:Int64 = 0
+            for (id,length) in files {
+                for j in 0..<length {
+                    let info = try? SavedChapter.file(id,j).resourceValues(forKeys:[.fileSizeKey])
+                    total += Int64(info?.fileSize ?? 0)
+                }
+            }
+            return total
+        }.value
+        if !Task.isCancelled { bytes = count }
+    }
+    var body:some View {
+        let entries = saved
+        Form {
+            Section {
+                NavigationLink { OfflineView() } label: {
+                    VStack(spacing:8) {
+                        HStack { Text("Скачано"); Spacer(); Text(usage).monospacedDigit() }.font(.headline)
+                        HStack {
+                            Text("Тайтлов · \(Set(entries.map{$0.book.id}).count)")
+                            Spacer()
+                            Text("Глав · \(entries.count)")
+                        }.font(.subheadline).foregroundStyle(.secondary)
+                    }.padding(.vertical,6)
+                }
+            }
+            Section {
+                Toggle("Только по Wi-Fi",isOn:$wifi)
+                Toggle("Удалять после прочтения",isOn:Binding(get:{deleteRead},set:{ value in
+                    if value { confirm = true } else { deleteRead = false }
+                }))
+                Toggle("Сжимать страницы",isOn:$compress)
+                Toggle("Параллельная загрузка",isOn:Binding(get:{!serial},set:{serial = !$0}))
+                Toggle("Фоновая загрузка",isOn:Binding(get:{!foreground},set:{foreground = !$0}))
+            } header: { Text("Параметры") } footer: {
+                VStack(alignment:.leading,spacing:9) {
+                    Text("Ограничение Wi-Fi действует на скачивание и предзагрузку следующей главы. Открытая глава загружается по любой сети.")
+                    Text("Сжатие применяется к новым страницам и может снизить качество. Размеры изображения сохраняются.")
+                    Text("Параллельно скачиваются до двух глав. Время фоновой загрузки определяет iOS.")
+                }
+            }
+        }
+        .navigationTitle("Настройки загрузок").navigationBarTitleDisplayMode(.inline)
+        .toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
+        .task(id:entries.map(\.id)) { await size(entries) }
+        .onChange(of:[wifi,serial,foreground]) { _,_ in shelf.policyChanged() }
+        .alert("Удалять прочитанные главы?",isPresented:$confirm) {
+            Button("Отмена",role:.cancel) {}
+            Button("Включить",role:.destructive) { deleteRead = true }
+        } message: {
+            Text("Когда вы дочитаете до конца и выйдете из главы, её офлайн-копия будет удалена. История и закладки сохранятся. В приватном режиме удаления нет.")
         }
     }
 }

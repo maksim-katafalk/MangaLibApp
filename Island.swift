@@ -9,6 +9,7 @@ struct DownloadActivity:ActivityAttributes {
         let percent:Int
         let done:Int
         let total:Int
+        var icon:String? = nil
     }
     static let sampleID = UUID(uuidString:"64429971-5AFB-4F60-9F17-87B217BA374A")!
     let batch:UUID
@@ -17,9 +18,10 @@ struct DownloadActivity:ActivityAttributes {
 import WidgetKit
 private struct Brand:View {
     let size:CGFloat
+    let icon:String?
     var body:some View {
         Group {
-            if let path = Bundle.main.path(forResource:"Badge",ofType:"png"), let icon = UIImage(contentsOfFile:path) {
+            if let path = Bundle.main.path(forResource:"Preview-"+(icon ?? "Icon"),ofType:"png"), let icon = UIImage(contentsOfFile:path) {
                 Image(uiImage:icon).resizable().clipShape(RoundedRectangle(cornerRadius:size*0.22))
             } else { Image(systemName:"arrow.down.circle.fill").resizable().foregroundStyle(.orange) }
         }.frame(width:size,height:size).accessibilityHidden(true)
@@ -30,12 +32,12 @@ private struct ProgressRing:View {
     var stop = false
     var body:some View {
         ZStack {
-            Circle().stroke(Color.white.opacity(0.20),lineWidth:stop ? 4 : 2.5)
-            Circle().trim(from:0,to:CGFloat(percent)/100)
+            Circle().inset(by:stop ? 2 : 1.25).stroke(Color.white.opacity(0.26),lineWidth:stop ? 4 : 2.5)
+            Circle().inset(by:stop ? 2 : 1.25).trim(from:0,to:CGFloat(percent)/100)
                 .stroke(.white,style:StrokeStyle(lineWidth:stop ? 4 : 2.5,lineCap:.round))
                 .rotationEffect(.degrees(-90))
             if stop { RoundedRectangle(cornerRadius:3).fill(.white).frame(width:13,height:13) }
-        }.frame(width:stop ? 34 : 18,height:stop ? 34 : 18)
+        }.frame(width:stop ? 36 : 20,height:stop ? 36 : 20)
             .accessibilityLabel(stop ? "Остановить загрузку" : "Загрузка")
             .accessibilityValue("\(percent)%")
     }
@@ -43,21 +45,21 @@ private struct ProgressRing:View {
 private struct TransferSummary:View {
     let info:DownloadActivity.ContentState
     var body:some View {
-        HStack(spacing:11) {
-            Brand(size:35)
+        HStack(alignment:.center,spacing:10) {
+            Brand(size:34,icon:info.icon)
             VStack(alignment:.leading,spacing:3) {
                 Text(info.title).font(.subheadline.weight(.semibold)).lineLimit(1).privacySensitive()
                 Text(info.job == DownloadActivity.sampleID ? "Тест Live Activities" : "\(info.percent)%  ·  Главы \(info.done) из \(info.total)")
-                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    .font(.caption).foregroundStyle(.white.opacity(0.72)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
             }.frame(maxWidth:.infinity,alignment:.leading)
             if info.job == DownloadActivity.sampleID {
-                ProgressRing(percent:info.percent)
+                ProgressRing(percent:info.percent).frame(width:36,height:36)
             } else {
             Link(destination:URL(string:"mangalibapp://stop/\(info.job.uuidString)")!) {
                 ProgressRing(percent:info.percent,stop:true).frame(width:44,height:44)
             }.accessibilityLabel("Подтвердить остановку в MangaLib")
             }
-        }.foregroundStyle(.white)
+        }.frame(minHeight:44,alignment:.center).foregroundStyle(.white)
     }
 }
 @main struct DownloadWidgets:WidgetBundle {
@@ -75,10 +77,10 @@ struct MangaLibProgress:Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) {
-                    TransferSummary(info:context.state).padding(.horizontal,6).padding(.bottom,5)
+                    TransferSummary(info:context.state).frame(maxWidth:.infinity).padding(.horizontal,6).padding(.bottom,12)
                 }
-            } compactLeading: { Brand(size:22) }
-              compactTrailing: { ProgressRing(percent:context.state.percent).padding(.trailing,2) }
+            } compactLeading: { Brand(size:20,icon:context.state.icon).frame(width:24,height:24) }
+              compactTrailing: { ProgressRing(percent:context.state.percent).frame(width:24,height:24) }
               minimal: { ProgressRing(percent:context.state.percent) }
               .widgetURL(destination).keylineTint(.orange)
         }
@@ -104,7 +106,12 @@ struct MangaLibProgress:Widget {
     private var nextAttempt = Date.distantPast
     private var updateAfter = Date.distantPast
     private var enabled:Bool { !Privacy.isOn && !UserDefaults.standard.bool(forKey:"hideIsland") }
-    private var target:State? { enabled ? wanted ?? sample : nil }
+    private var target:State? {
+        guard enabled, var value = wanted ?? sample else { return nil }
+        value.icon = ChosenIcon.name
+        return value
+    }
+    func iconChanged() { schedule() }
 
     // Inspect the installed package, which can differ from the original IPA.
     private static let installationIssue:StaticString? = {

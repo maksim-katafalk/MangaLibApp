@@ -17,8 +17,10 @@ private struct SearchPage {
 }
 
 private extension Service {
-    func matches(_ text:String, page:Int) async throws -> SearchPage {
-        let reply = try await request("/manga",query:["site_id[]":"1","q":text,"page":String(page)],auth:false)
+    func matches(_ text:String, page:Int, filters:CatalogFilters) async throws -> SearchPage {
+        var query = ["site_id[]":"1","page":String(page)]
+        if !text.isEmpty { query["q"] = text }
+        let reply = try await request("/manga",query:query,auth:false,extra:filters.items)
         guard let rows = reply["data"] as? [Object] else { throw Problem("Не удалось прочитать результаты поиска.") }
         let sorted = SearchText.ranked(rows,query:text)
         var ids = Set<String>()
@@ -70,9 +72,13 @@ struct CatalogSearch:View {
     @State private var errorText:String?
     @State private var suggested:String?
     @State private var retry = 0
+    private struct SearchTaskID:Hashable { let key:CatalogQuery; let retry:Int }
     @State private var nextPage:Int?
     @State private var pageFailure = false
-    @State private var loadedQuery = ""
+    @State private var filters = CatalogFilters()
+    @State private var filtering = false
+    @State private var loadedQuery:CatalogQuery?
+    private var request:CatalogQuery { CatalogQuery(phrase:phrase,filters:filters) }
     private var phrase:String { SearchText.trim(query) }
     private var list:Bool { rows || typeSize.isAccessibilitySize }
     private var compact:Bool { !focused && !phrase.isEmpty }
@@ -80,17 +86,34 @@ struct CatalogSearch:View {
     var body:some View {
         VStack(spacing:0) {
             header
+            if filters.count > 0 {
+                HStack {
+                    Button("Фильтры · \(filters.count)") { focused = false; filtering = true }
+                    Spacer()
+                    Button("Сбросить") { filters = CatalogFilters() }
+                }.font(.subheadline.weight(.medium)).padding(.horizontal,20).frame(minHeight:40)
+            }
             GeometryReader { proxy in
                 let layout = SearchLayout(width:proxy.size.width,list:rows,accessibility:typeSize.isAccessibilitySize,columns:columns)
                 results(layout)
             }
         }
         .background(Color(uiColor:.systemBackground).ignoresSafeArea())
-        .task(id:"\(retry).\(phrase)") { await search(phrase) }
-        .onAppear { if phrase.isEmpty { focused = true } }
+        .task(id:SearchTaskID(key:request,retry:retry)) { await search(request) }
+        .sheet(isPresented:$filtering) { FilterSheet(draft:filters) { filters = $0 } }
+        .onAppear { if request.empty { focused = true } }
         .sheet(item:$selected) { Contents(book:$0) }
     }
 
+    private var filterButton:some View {
+        Button {
+            focused = false
+            filtering = true
+        } label: {
+            Image(systemName:filters.count > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                .font(.title2).frame(width:44,height:44).contentShape(Rectangle())
+        }.accessibilityLabel("Фильтры").accessibilityValue("Выбрано \(filters.count)")
+    }
     private var header:some View {
         ZStack {
             HStack(spacing:8) {
@@ -110,6 +133,7 @@ struct CatalogSearch:View {
                 }
                 .padding(.horizontal,13).frame(minHeight:42)
                 .background(.thinMaterial,in:Capsule())
+                filterButton
                 Menu {
                     Picker("Отображение поиска",selection:Binding(get:{rows ? 1 : columns},set:{ n in
                         if n != 1 { columns = n }
@@ -142,6 +166,7 @@ struct CatalogSearch:View {
                             .frame(width:44,height:44)
                     }.accessibilityLabel("К новому поиску")
                     Spacer()
+                    filterButton
                 }
             }
         }
@@ -162,80 +187,160 @@ struct CatalogSearch:View {
                         else { SearchPoster(hit:hit) }
                     }.buttonStyle(.plain)
                 }
-                if let page = nextPage, loadedQuery == phrase, !loading {
+                if let page = nextPage, loadedQuery == request, !loading {
                     if pageFailure {
                         Button("Повторить") { pageFailure = false }.font(.caption).frame(height:44)
                     } else {
                         ProgressView().frame(maxWidth:.infinity,minHeight:48)
-                            .task(id:"\(phrase).\(page)") { await append(page,term:phrase) }
+                            .task(id:"\(phrase).\(page)") { await append(page,key:request) }
                     }
                 }
             }
             .padding(.horizontal,layout.inset)
             .padding(.top,10).padding(.bottom,24)
         }
-        .id(phrase)
+        .id(request)
         .scrollDismissesKeyboard(.immediately)
         .onScrollPhaseChange { _,phase in
             if phase == .interacting && !phrase.isEmpty { focused = false }
         }
         .overlay {
-            if phrase.isEmpty {
-                ContentUnavailableView("Поиск по MangaLib",systemImage:"magnifyingglass",description:Text("Введите часть названия на русском или английском"))
-            } else if loading || loadedQuery != phrase {
+            if request.empty {
+                ContentUnavailableView("Поиск по MangaLib",systemImage:"magnifyingglass",description:Text("Введите часть названия или выберите жанр в фильтрах"))
+            } else if loading || loadedQuery != request {
                 ProgressView()
             } else if let errorText {
                 ContentUnavailableView { Label("Поиск недоступен",systemImage:"wifi.exclamationmark") } description: { Text(errorText) } actions: { Button("Повторить") { retry += 1 } }
             } else if hits.isEmpty {
-                ContentUnavailableView("Ничего не найдено",systemImage:"magnifyingglass",description:Text("Попробуйте сократить запрос"))
+                ContentUnavailableView("Ничего не найдено",systemImage:"magnifyingglass",description:Text("Попробуйте изменить запрос или фильтры"))
             }
         }
     }
 
-    private func search(_ term:String) async {
-        if loadedQuery == term, !hits.isEmpty, !loading { return }
-        loading = !term.isEmpty
+    private func search(_ key:CatalogQuery) async {
+        let term = key.phrase
+        if loadedQuery == key, !hits.isEmpty, !loading { return }
+        loading = !key.empty
         errorText = nil
         hits = []
         suggested = nil
         nextPage = nil
         pageFailure = false
-        guard !term.isEmpty else { loadedQuery = ""; return }
+        guard !key.empty else { loadedQuery = key; return }
         do {
             try await Task.sleep(for:.milliseconds(240))
-            var answer = try await api.matches(term,page:1)
+            var answer = try await api.matches(term,page:1,filters:key.filters)
             var hint:String?
             if answer.hits.isEmpty && term.count >= 4 {
                 let parts = term.split(separator:" ")
                 let shorter = parts.count > 1 ? parts.dropLast().joined(separator:" ") : String(term.dropLast())
                 try Task.checkCancellation()
-                answer = try await api.matches(shorter,page:1)
+                answer = try await api.matches(shorter,page:1,filters:key.filters)
                 if !answer.hits.isEmpty { hint = shorter }
             }
             try Task.checkCancellation()
-            guard term == phrase else { return }
+            guard key == request else { return }
             hits = answer.hits
             suggested = hint
             nextPage = answer.hasMore ? 2 : nil
         } catch {
-            guard !Task.isCancelled, term == phrase else { return }
+            guard !Task.isCancelled, key == request else { return }
             errorText = error.localizedDescription
         }
-        loadedQuery = term
+        loadedQuery = key
         loading = false
     }
 
-    private func append(_ page:Int,term:String) async {
+    private func append(_ page:Int,key:CatalogQuery) async {
         do {
-            let answer = try await api.matches(suggested ?? term,page:page)
+            let answer = try await api.matches(suggested ?? key.phrase,page:page,filters:key.filters)
             try Task.checkCancellation()
-            guard loadedQuery == term, term == phrase, nextPage == page else { return }
+            guard loadedQuery == key, key == request, nextPage == page else { return }
             let seen = Set(hits.map(\.id))
             let incoming = answer.hits.filter{!seen.contains($0.id)}
             hits.append(contentsOf:incoming)
             nextPage = answer.hasMore && !incoming.isEmpty ? page+1 : nil
         } catch {
-            if !Task.isCancelled, term == phrase, nextPage == page { pageFailure = true }
+            if !Task.isCancelled, key == request, nextPage == page { pageFailure = true }
+        }
+    }
+}
+
+private struct FilterSheet:View {
+    @State var draft:CatalogFilters
+    let apply:(CatalogFilters)->Void
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var api:Service
+    @AppStorage("accent") private var accent = Accent.standard
+    @State private var find = ""
+    // Fallback catalogue when the constants endpoint is unavailable.
+    @State private var genres:[(Int,String)] = [(32,"Арт"), (91,"Безумие"), (34,"Боевик"), (36,"Вампиры"), (89,"Военное"), (37,"Гарем"), (38,"Гендерная интрига"), (39,"Героическое фэнтези"), (81,"Демоны"), (40,"Детектив"), (41,"Дзёсэй"), (43,"Драма"), (44,"Игра"), (79,"Исекай"), (45,"История"), (46,"Киберпанк"), (76,"Кодомо"), (47,"Комедия"), (83,"Космос"), (85,"Магия"), (48,"Махо-сёдзё"), (90,"Машины"), (49,"Меха"), (50,"Мистика"), (80,"Музыка"), (51,"Научная фантастика"), (77,"Омегаверс"), (86,"Пародия"), (52,"Повседневность"), (82,"Полиция"), (53,"Постапокалиптика"), (54,"Приключения"), (55,"Психология"), (56,"Романтика"), (57,"Самурайский боевик"), (58,"Сверхъестественное"), (59,"Сёдзё"), (61,"Сёнэн"), (63,"Спорт"), (87,"Супер сила"), (64,"Сэйнэн"), (65,"Трагедия"), (66,"Триллер"), (67,"Ужасы"), (68,"Фантастика"), (69,"Фэнтези"), (70,"Школа"), (71,"Эротика"), (72,"Этти")]
+    @State private var types:[(Int,String)] = [(1,"Манга"), (4,"OEL-манга"), (5,"Манхва"), (6,"Маньхуа"), (8,"Руманга"), (9,"Комикс")]
+    @State private var status:[(Int,String)] = [(1,"Онгоинг"), (2,"Завершён"), (3,"Анонс"), (4,"Приостановлен"), (5,"Выпуск прекращён")]
+
+    private func choices(_ values:[(Int,String)],_ selection:Binding<Set<Int>>) -> some View {
+        ForEach(values,id:\.0) { item in
+            let checked = selection.wrappedValue.contains(item.0)
+            Button {
+                var value = selection.wrappedValue
+                if !value.insert(item.0).inserted { value.remove(item.0) }
+                selection.wrappedValue = value
+            } label: {
+                HStack {
+                    Text(item.1).foregroundStyle(Color.primary)
+                    Spacer()
+                    Image(systemName:checked ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(checked ? Accent.color(accent) : Color.secondary)
+                }.contentShape(Rectangle())
+            }.accessibilityAddTraits(checked ? .isSelected : [])
+        }
+    }
+    var body:some View {
+        NavigationStack {
+            List {
+                if find.isEmpty {
+                    Section {
+                        DisclosureGroup("Тип тайтла · \(draft.types.count)") { choices(types,$draft.types) }
+                        DisclosureGroup("Статус · \(draft.status.count)") { choices(status,$draft.status) }
+                    }
+                }
+                Section("Жанры · \(draft.genres.count)") {
+                    if draft.genres.count > 1 {
+                        Picker("Совпадение",selection:$draft.anyGenre) {
+                            Text("Все выбранные").tag(false)
+                            Text("Любой").tag(true)
+                        }.pickerStyle(.segmented)
+                    }
+                    choices(genres.filter{find.isEmpty || $0.1.localizedCaseInsensitiveContains(find)},$draft.genres)
+                }
+            }
+            .navigationTitle("Фильтры").navigationBarTitleDisplayMode(.inline)
+            .searchable(text:$find,prompt:"Найти жанр")
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("Отмена") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) { Button("Сбросить") { draft = CatalogFilters(); find = "" } }
+            }
+            .safeAreaInset(edge:.bottom) {
+                Button { apply(draft); dismiss() } label: {
+                    Text(draft.count == 0 ? "Применить" : "Применить · \(draft.count)")
+                        .font(.headline).frame(maxWidth:.infinity,minHeight:36)
+                }.buttonStyle(.borderedProminent).tint(Accent.fill(accent)).foregroundStyle(.black).padding().background(.bar)
+            }
+            .task {
+                guard let response = try? await api.request("/constants",auth:false,fields:["genres","types","status"]),
+                      let data = response["data"] as? Object else { return }
+                func options(_ key:String,_ fallback:[(Int,String)]) -> [(Int,String)] {
+                    let values:[(Int,String)] = (data[key] as? [Object] ?? []).compactMap { row in
+                        guard let id = number(row["id"]), let name = (row["name"] ?? row["label"]) as? String,
+                              (row["site_ids"] as? [Int] ?? [1]).contains(1) else { return nil }
+                        return (id,name)
+                    }
+                    return values.isEmpty ? fallback : values
+                }
+                genres = options("genres",genres)
+                types = options("types",types)
+                status = options("status",status)
+            }
         }
     }
 }

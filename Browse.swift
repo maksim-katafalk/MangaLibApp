@@ -80,17 +80,20 @@ struct Home:View {
             refresh()
         }
         .task {
-            let connectivity = AsyncStream<Bool> { stream in
+            let connectivity = AsyncStream<(Bool,Bool)> { stream in
                 let monitor = NWPathMonitor()
-                monitor.pathUpdateHandler = { path in stream.yield(path.status == .satisfied) }
+                monitor.pathUpdateHandler = { path in stream.yield((path.status == .satisfied,path.usesInterfaceType(.wifi))) }
                 stream.onTermination = { _ in monitor.cancel() }
                 monitor.start(queue:DispatchQueue(label:"MangaLib.Network"))
             }
-            for await available in connectivity where available { resumePending() }
+            for await (available,wifi) in connectivity {
+                Shelf.shared.wireless = available && wifi
+                if available { resumePending() } else { Shelf.shared.schedule() }
+            }
         }
         .onChange(of:phase) { _,state in
             if state == .active { refresh() }
-            if state == .background { LifeCycle.plan() }
+            if state == .background { Shelf.shared.schedule(); LifeCycle.plan() }
         }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
             IslandController.shared.foreground()
@@ -124,6 +127,7 @@ struct Home:View {
 }
 
 struct SignIn:View {
+    var card = false
     @EnvironmentObject var api:Service
     @State private var flow:Login?
     var body:some View {
@@ -131,7 +135,16 @@ struct SignIn:View {
             if api.hasLogin { api.perform { try await api.restore() } }
             else { flow = Login() }
         } label: {
-            Label(api.hasLogin ? "Повторить подключение" : "Войти через LibSocial",systemImage:"person.crop.circle")
+            let title = Label(api.hasLogin ? "Повторить подключение" : "Войти через LibSocial",systemImage:"person.crop.circle")
+            if card {
+                VStack(alignment:.leading,spacing:9) {
+                    if api.busy { ProgressView() } else { title.font(.headline).foregroundStyle(.tint) }
+                    Text(api.warning ?? "Войдите, чтобы синхронизировать библиотеку и прогресс с сайтом.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }.multilineTextAlignment(.leading).frame(maxWidth:.infinity,alignment:.leading)
+                .padding().background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:18))
+                .contentShape(Rectangle())
+            } else { title }
         }.disabled(api.busy)
         .sheet(item:$flow) { pending in
             NavigationStack {
@@ -212,10 +225,7 @@ struct Discover:View {
         ScrollView {
             VStack(alignment:.leading,spacing:25) {
                 if api.user == nil {
-                    VStack(alignment:.leading,spacing:10) {
-                        if api.busy { ProgressView() } else { SignIn().font(.headline) }
-                        Text(api.warning ?? "Войдите, чтобы синхронизировать библиотеку и прогресс с сайтом.").font(.subheadline).foregroundStyle(.secondary)
-                    }.frame(maxWidth:.infinity,alignment:.leading).padding().background(.thinMaterial,in:RoundedRectangle(cornerRadius:18)).padding(.horizontal)
+                    SignIn(card:true).buttonStyle(.plain).padding(.horizontal)
                 }
                 if incognito { Label("Приватное чтение",systemImage:"eye.slash.fill").foregroundStyle(.secondary).padding(.horizontal) }
                 else if let visit = recent {
