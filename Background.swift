@@ -104,6 +104,7 @@ struct SavedChapter:Codable,Identifiable {
     let book:Book
     let edition:Edition
     let leaves:[Leaf]
+    var baseline:Mark? = nil
     var done:Set<Int> = []
     var failures:Set<Int> = []
     var complete:Bool { !leaves.isEmpty && done.count == leaves.count }
@@ -210,9 +211,17 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
     func entry(_ owner:Int,_ edition:Edition) -> SavedChapter? {
         items.first { $0.owner == owner && $0.edition.id == edition.id }
     }
-    func add(_ owner:Int,_ book:Book,_ edition:Edition,_ pages:[Leaf]) throws {
+    func remember(_ mark:Mark,_ book:Book,_ owner:Int) {
+        var changed = false
+        for i in items.indices where items[i].owner == owner && items[i].book.id == book.id && items[i].baseline != mark {
+            items[i].baseline = mark
+            changed = true
+        }
+        if changed { save() }
+    }
+    func add(_ owner:Int,_ book:Book,_ edition:Edition,_ pages:[Leaf],mark:Mark?) throws {
         guard !Privacy.isOn, !pages.isEmpty, pages.allSatisfy({Leaf.location($0.url.absoluteString) != nil}), entry(owner,edition) == nil else { return }
-        let chapter = SavedChapter(id:UUID(),owner:owner,book:book,edition:edition,leaves:pages)
+        let chapter = SavedChapter(id:UUID(),owner:owner,book:book,edition:edition,leaves:pages,baseline:mark)
         try fs.createDirectory(at:chapter.folder,withIntermediateDirectories:true)
         items.insert(chapter,at:0)
         guard save() else { items.removeFirst(); throw Problem("Не удалось сохранить список загрузок.") }

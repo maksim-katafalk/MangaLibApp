@@ -126,6 +126,13 @@ struct Spot: Codable {
         UserDefaults.standard.set(true,forKey:"privateReading")
         precondition(!Privacy.autoSync)
         UserDefaults.standard.removeObject(forKey:"privateReading")
+        let stats = ReadingStats(["totals":["manga_chapters":99],
+           "periods":["last_7_days":["totals":["manga_chapters":"4"],"time":["manga":"15 мин"]]],
+           "charts":["last_7_days":["manga":[1,0,0,2,0,1,0],"labels":["пн","вт","ср","чт","пт","сб","вс"]]]])
+        precondition(stats.periods["all_time"]?.chapters == 99)
+        precondition(stats.periods["last_7_days"]?.values.reduce(0,+) == 4)
+        precondition(stats.periods["last_7_days"]?.time == "15 мин")
+        precondition(ReadingStats([:]).periods.isEmpty)
         print("Reader checks passed")
     }
 }
@@ -157,5 +164,29 @@ enum PageRules {
     }
     static func index(_ leaves:[Leaf], at page:Int) -> Int {
         leaves.firstIndex { $0.page >= page } ?? max(0,leaves.count-1)
+    }
+}
+
+struct ReadingStats {
+    struct Period {
+        let chapters:Int
+        let time:String?
+        let values:[Int]
+        let labels:[String]
+    }
+    let periods:[String:Period]
+    init(_ data:[String:Any]) {
+        let totals = data["periods"] as? [String:[String:Any]] ?? [:]
+        let charts = data["charts"] as? [String:[String:Any]] ?? [:]
+        var result:[String:Period] = [:]
+        for id in ["last_7_days","last_30_days","last_365_days","all_time"] {
+            guard let item = id == "all_time" ? data : totals[id],
+                  let n = number((item["totals"] as? [String:Any])?["manga_chapters"]) else { continue }
+            let time = (item["time"] as? [String:Any])?["manga"] as? String
+            let values = (charts[id]?["manga"] as? [Any] ?? []).map{number($0) ?? 0}
+            let labels = charts[id]?["labels"] as? [String] ?? []
+            result[id] = Period(chapters:n,time:time,values:values,labels:labels)
+        }
+        periods = result
     }
 }

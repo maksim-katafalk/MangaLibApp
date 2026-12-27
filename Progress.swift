@@ -83,3 +83,71 @@ struct Visit:Codable, Identifiable {
         }
     }
 }
+
+// Only an already verified MangaLib bookmark can be updated after offline reading.
+struct DeferredPosition:Codable {
+    let owner:Int
+    let book:Book
+    let edition:Edition
+    let pages:Int
+    let spot:Spot
+    let baseline:Mark
+    let revision:UUID
+    var key:String { "place.\(owner).\(book.id)" }
+}
+
+@MainActor final class OfflineSync:ObservableObject {
+    static let shared = OfflineSync()
+    @Published var entries:[DeferredPosition] = [] {
+        didSet {
+            if let bytes = try? JSONEncoder().encode(entries) {
+                UserDefaults.standard.set(bytes,forKey:"pendingPositions.v1")
+            }
+        }
+    }
+    private var running = false
+    init() {
+        if let data = UserDefaults.standard.data(forKey:"pendingPositions.v1") {
+            entries = (try? JSONDecoder().decode([DeferredPosition].self,from:data)) ?? []
+        }
+    }
+    func forget(_ owner:Int,_ id:String? = nil) {
+        if entries.contains(where:{$0.owner == owner && (id == nil || $0.book.id == id)}) {
+            entries.removeAll{$0.owner == owner && (id == nil || $0.book.id == id)}
+        }
+    }
+    func record(_ owner:Int,_ book:Book,_ edition:Edition,_ p:Spot,_ baseline:Mark?,_ count:Int) {
+        guard owner > 0, Privacy.autoSync, let baseline else { return }
+        forget(owner,book.id)
+        guard p.item != baseline.item || p.page != baseline.page else { return }
+        entries.append(DeferredPosition(owner:owner,book:book,edition:edition,pages:count,spot:p,baseline:baseline,revision:UUID()))
+    }
+    func drain(_ api:Service) async {
+        guard !running, Privacy.autoSync, let uid = api.user else { return }
+        running = true
+        defer { running = false }
+        for item in entries where item.owner == uid {
+            guard api.user == uid, Privacy.autoSync, !Task.isCancelled else { return }
+            let valid = { [self] in
+                let latest = Spot.read(item.key)
+                return Privacy.autoSync && api.user == uid && latest?.item == item.spot.item && latest?.page == item.spot.page &&
+                    entries.contains(where:{$0.revision == item.revision})
+            }
+            guard valid() else { entries.removeAll{$0.revision == item.revision}; continue }
+            do {
+                let current = try await api.mark(item.book)
+                guard valid() else { continue }
+                if current != item.baseline {
+                    if current.item != item.spot.item || current.page != item.spot.page {
+                        api.warning = "Закладка «\(item.book.title)» изменилась на сайте. Локальная позиция сохранена отдельно."
+                    }
+                } else {
+                    let info = Chapter(title:item.edition.title,order:item.edition.order,count:item.pages)
+                    let saved = try await api.update(item.book,from:current,chapter:info,to:item.spot.page,item:item.spot.item,valid:valid)
+                    if api.user == uid, let i = api.books.firstIndex(where:{$0.id == item.book.id}) { api.books[i].page = saved.page }
+                }
+                entries.removeAll{$0.revision == item.revision}
+            } catch { if error is URLError { return } }
+        }
+    }
+}

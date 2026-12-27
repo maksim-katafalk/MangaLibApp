@@ -1,4 +1,5 @@
 import SwiftUI
+import Network
 
 enum Accent {
     static let colors:[Color] = [.white,.mint,.cyan,.orange,.pink,.purple,.green,.yellow]
@@ -23,7 +24,13 @@ struct Home:View {
     @AppStorage("privateReading") var incognito = false
     @State private var started = false
     @State private var lastChecked = Date.distantPast
+    func resumePending() {
+        guard Privacy.autoSync, OfflineSync.shared.entries.contains(where:{$0.owner == api.owner}) else { return }
+        if api.user != nil { Task { await OfflineSync.shared.drain(api) } }
+        else if api.hasLogin && !api.busy { api.perform { try await api.restore() } }
+    }
     func refresh() {
+        resumePending()
         LifeCycle.plan()
         guard Date().timeIntervalSince(lastChecked) > 900 else { return }
         lastChecked = Date()
@@ -47,6 +54,15 @@ struct Home:View {
                 }
             }
             refresh()
+        }
+        .task {
+            let connectivity = AsyncStream<Bool> { stream in
+                let monitor = NWPathMonitor()
+                monitor.pathUpdateHandler = { path in stream.yield(path.status == .satisfied) }
+                stream.onTermination = { _ in monitor.cancel() }
+                monitor.start(queue:DispatchQueue(label:"MangaLib.Network"))
+            }
+            for await available in connectivity where available { resumePending() }
         }
         .onChange(of:phase) { _,state in
             if state == .active { refresh() }

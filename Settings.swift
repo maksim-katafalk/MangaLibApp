@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LibraryView:View {
     @EnvironmentObject var api:Service
+    @ObservedObject var pending = OfflineSync.shared
     @State private var selected:Book?
     @ObservedObject var shelf = Shelf.shared
     var body:some View {
@@ -21,6 +22,9 @@ struct LibraryView:View {
                 }
             } else {
                 Section {
+                    if pending.entries.contains(where:{$0.owner == api.owner}), !Privacy.isOn {
+                        Button("Синхронизировать офлайн-прогресс") { Task { await pending.drain(api) } }
+                    }
                     if let message = api.warning { Text(message).foregroundStyle(.orange) }
                     Menu {
                         ForEach(api.folders.keys.sorted(),id:\.self) { key in
@@ -64,7 +68,7 @@ struct HistoryView:View {
                     Text(item.date.formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary)
                 }
             }.swipeActions {
-                Button("Удалить",role:.destructive) { Visit.erase(api.owner,book:item.id); refresh() }
+                Button("Удалить",role:.destructive) { OfflineSync.shared.forget(api.owner,item.id); Visit.erase(api.owner,book:item.id); refresh() }
             }
         }.scrollContentBackground(.hidden).background(Color.black)
         .overlay {
@@ -75,7 +79,7 @@ struct HistoryView:View {
         .navigationTitle("История")
         .toolbar { if !items.isEmpty { Button("Очистить") { clear = true } } }
         .confirmationDialog("Удалить историю и локальные позиции чтения? Закладки на сайте останутся.",isPresented:$clear,titleVisibility:.visible) {
-            Button("Удалить",role:.destructive) { Visit.erase(api.owner); refresh() }
+            Button("Удалить",role:.destructive) { OfflineSync.shared.forget(api.owner); Visit.erase(api.owner); refresh() }
         }
         .onAppear { refresh() }.onChange(of:api.user) { _,_ in refresh() }.onChange(of:incognito) { _,_ in refresh() }
         .sheet(item:$selected,onDismiss:refresh) { Contents(book:$0) }
@@ -162,7 +166,7 @@ struct SettingsView:View {
                 }
                 Link("Изменить аватар на MangaLib",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/settings/info/avatar")!)
                 Link("Редактировать профиль",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/settings/info")!)
-                Link("Статистика на сайте",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/statistics")!)
+                NavigationLink("Статистика чтения") { StatisticsView(uid:uid) }
                 Button("Обновить профиль") { api.perform { try await api.restore() } }.disabled(api.busy)
             } else { SignIn() }
             if let warning = api.warning { Text(warning).font(.footnote).foregroundStyle(.orange) }
@@ -235,6 +239,7 @@ struct SettingsView:View {
                 Text("MangaLib · 0.3.0 · сборка \(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—")").font(.footnote).foregroundStyle(.secondary)
             }
         }.navigationTitle("Настройки").task { cache = await PageBytes.shared.size() }
+        .onChange(of:manualOnly) { _,manual in if manual { OfflineSync.shared.forget(api.owner) } }
         .confirmationDialog("Выйти из аккаунта? Загрузки профиля будут скрыты до следующего входа.",isPresented:$confirmLogout,titleVisibility:.visible) {
             Button("Выйти",role:.destructive) { api.logout() }
         }

@@ -16,7 +16,7 @@ struct Book: Identifiable, Codable {
         cover = url.hasPrefix("https://") ? URL(string:url) : nil
     }
 }
-struct Mark: Equatable {
+struct Mark: Equatable,Codable {
     let item: Int
     let status: Int
     let page: Int
@@ -35,7 +35,9 @@ struct Chapter {
         }
         let item = number(data["item_id"]) ?? 0
         let page = number(data["progress"]) ?? 0
-        return Mark(item:item,status:status,page:page,updated:data["updated_at"] as? String)
+        let mark = Mark(item:item,status:status,page:page,updated:data["updated_at"] as? String)
+        if let user, !Privacy.isOn { Shelf.shared.remember(mark,book,user) }
+        return mark
     }
     func create(_ book:Book, edition:Edition, page:Int, folder:Int) async throws -> Mark {
         guard let owner = user, folder > 0, folders[folder] != nil, page > 0, !Privacy.isOn else { throw Problem("Проверьте папку и аккаунт.") }
@@ -65,12 +67,13 @@ struct Chapter {
         }
         throw Problem("Перевод не найден в оглавлении. Проверьте закладку на сайте.")
     }
-    func update(_ book: Book, from old: Mark, chapter: Chapter, to page: Int, item: Int? = nil) async throws -> Mark {
+    func update(_ book: Book, from old: Mark, chapter: Chapter, to page: Int, item: Int? = nil, valid: () -> Bool = { true }) async throws -> Mark {
         let target = item ?? old.item
         guard !Privacy.isOn, let user, (1...chapter.count).contains(page), page != old.page || target != old.item else { throw Problem("Проверьте страницу.") }
         let profile = try await request("/auth/me")
         guard number((profile["data"] as? Object)?["id"]) == user else { throw Problem("Изменился профиль. Войдите заново.") }
         let current = try await mark(book)
+        guard valid() else { throw CancellationError() }
         guard self.user == user, current == old else { throw Problem("Закладка изменилась на сайте. Запись отменена. Нажмите «Обновить».") }
         let body: Object = ["media_type":"manga","media_slug":book.id,"bookmark":["item_id":target,"status":old.status,"progress":String(page)] as Object,"meta":["item_number":chapter.order]]
         _ = try await request("/bookmarks", body:body)

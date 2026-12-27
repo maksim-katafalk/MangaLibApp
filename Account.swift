@@ -299,6 +299,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
     }
     func logout() {
         let result = SecItemDelete(Session.key as CFDictionary)
+        OfflineSync.shared.forget(owner)
         generation += 1
         refreshing?.cancel()
         refreshing = nil
@@ -377,7 +378,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         UserDefaults.standard.set(id,forKey:"lastAccount")
         user = id
         let pictures = d["avatar"] as? Object
-        avatar = (pictures?["default"] as? String ?? pictures?["thumbnail"] as? String).flatMap { $0.hasPrefix("https://") ? URL(string:$0) : nil }
+        avatar = (pictures?["url"] as? String ?? pictures?["default"] as? String ?? pictures?["thumbnail"] as? String).flatMap { $0.hasPrefix("https://") ? URL(string:$0) : nil }
         name = d["username"] as? String ?? "Профиль \(id)"
         try await reload()
     }
@@ -391,6 +392,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         }
         folders = map
         try await load(map[folder] == nil ? 0 : folder)
+        await OfflineSync.shared.drain(self)
     }
     func load(_ selected: Int, append: Bool = false) async throws {
         guard let user else { return }

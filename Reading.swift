@@ -90,7 +90,7 @@ struct Contents:View {
             do {
                 let pages = try await api.pages(book,e)
                 guard api.owner == owner else { return }
-                try shelf.add(owner,book,e,pages)
+                try shelf.add(owner,book,e,pages,mark:mark)
             } catch { problem = error.localizedDescription }
         }
     }
@@ -251,13 +251,15 @@ struct Reader:View {
     @State private var problem:String?
     @State private var fetch:Task<Void,Never>?
     @State private var owner = 0
+    @State private var offlineBaseline:Mark?
     @State private var alive = true
     var visible:[Leaf] { revealing || !filter ? leaves : leaves.filter{!hidden.contains($0.page)} }
     func persist() {
         guard !incognito, owner == api.owner, let p = lastRead, let e = edition, p.item == e.id else { return }
         p.write(key)
         Visit(book:book,edition:e,page:p.page,date:Date()).record(owner)
-        writer.flush(api,book,$mark)
+        if offline { Task { await OfflineSync.shared.drain(api) } }
+        else { writer.flush(api,book,$mark) }
     }
     func change(_ place:Spot,_ loaded:Bool) {
         guard alive, edition?.id == place.item, let e = edition else { return }
@@ -269,7 +271,11 @@ struct Reader:View {
         guard moved else { return }
         place.write(key)
         Visit(book:book,edition:e,page:place.page,date:Date()).record(owner)
-        if !offline && !adding { writer.offer(api,book,$mark,e,place,leaves.count) }
+        if offline { OfflineSync.shared.record(owner,book,e,place,offlineBaseline,leaves.count) }
+        else {
+            OfflineSync.shared.forget(owner,book.id)
+            if !adding { writer.offer(api,book,$mark,e,place,leaves.count) }
+        }
     }
     func open(_ choice:Edition,_ from:Spot? = nil) {
         guard !loading, !adding else { return }
@@ -288,7 +294,7 @@ struct Reader:View {
             defer { loading = false }
             do {
                 let pages:[Leaf]
-                if let job = Shelf.shared.entry(owner,choice), job.complete { pages = job.local }
+                if let job = Shelf.shared.entry(owner,choice), job.complete { pages = job.local; offlineBaseline = job.baseline }
                 else if offline { throw Problem("Эта глава не загружена.") }
                 else { pages = try await api.pages(book,choice) }
                 try Task.checkCancellation()
@@ -299,7 +305,7 @@ struct Reader:View {
         }
     }
     func navigate(_ target:Edition) {
-        if let current = edition, target.team != current.team && (current.branch == nil || current.branch != target.branch) {
+        if let current = edition, target.team != current.team && !(target.team.hasPrefix("Перевод #") && current.team.hasPrefix("Перевод #")) && (current.branch == nil || current.branch != target.branch) {
             requestTarget = target
         } else { open(target) }
     }
