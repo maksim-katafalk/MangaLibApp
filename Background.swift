@@ -1,0 +1,269 @@
+import SwiftUI
+import BackgroundTasks
+import UserNotifications
+import ImageIO
+
+enum Notices {
+    static func enable() async -> Bool {
+        (try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])) == true
+    }
+    static func send(_ id:String,_ title:String,_ message:String) {
+        guard !Privacy.isOn else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = message
+        content.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:id,content:content,trigger:nil),withCompletionHandler:nil)
+    }
+}
+
+final class LifeCycle:NSObject,UIApplicationDelegate,UNUserNotificationCenterDelegate {
+    static let refreshID = "io.github.maksim-katafalk.MangaLibApp.updates"
+    static var finish:(()->Void)?
+    static func plan() {
+        let scheduler = BGTaskScheduler.shared
+        scheduler.cancel(taskRequestWithIdentifier:refreshID)
+        guard !Privacy.isOn, UserDefaults.standard.bool(forKey:"chapterAlerts") else { return }
+        let request = BGAppRefreshTaskRequest(identifier:refreshID)
+        request.earliestBeginDate = Date(timeIntervalSinceNow:2*3600)
+        try? scheduler.submit(request)
+    }
+    func application(_ application:UIApplication, didFinishLaunchingWithOptions options:[UIApplication.LaunchOptionsKey:Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        BGTaskScheduler.shared.register(forTaskWithIdentifier:Self.refreshID,using:.main) { task in
+            let job = Task { @MainActor in
+                Self.plan()
+                await Following.shared.check()
+                task.setTaskCompleted(success:!Task.isCancelled)
+            }
+            task.expirationHandler = { job.cancel() }
+        }
+        _ = Shelf.shared
+        return true
+    }
+    func application(_ application:UIApplication,handleEventsForBackgroundURLSession identifier:String,completionHandler:@escaping ()->Void) {
+        guard identifier == Transfer.identifier else { completionHandler(); return }
+        Self.finish = completionHandler
+        _ = Transfer.shared.session
+    }
+    func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler completionHandler:@escaping (UNNotificationPresentationOptions)->Void) {
+        completionHandler([.banner,.sound])
+    }
+}
+
+struct Followed:Codable,Identifiable {
+    var id:String { book.id }
+    let book:Book
+    let owner:Int
+    var last:Int
+}
+@MainActor final class Following:ObservableObject {
+    static let shared = Following()
+    @Published var entries:[Followed] = [] {
+        didSet { if let data = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(data,forKey:"following.v1") } }
+    }
+    private var running = false
+    init() {
+        if let data = UserDefaults.standard.data(forKey:"following.v1") { entries = (try? JSONDecoder().decode([Followed].self,from:data)) ?? [] }
+    }
+    func contains(_ book:Book,_ owner:Int) -> Bool { entries.contains{$0.owner == owner && $0.id == book.id} }
+    func toggle(_ book:Book,_ owner:Int,_ list:[Edition]) async -> Bool {
+        if contains(book,owner) {
+            entries.removeAll{$0.id == book.id && $0.owner == owner}
+            return true
+        }
+        guard !Privacy.isOn, let last = list.map(\.order).max(), await Notices.enable() else { return false }
+        if !contains(book,owner) { entries.append(Followed(book:book,owner:owner,last:last)) }
+        UserDefaults.standard.set(true,forKey:"chapterAlerts")
+        LifeCycle.plan()
+        return true
+    }
+    func check() async {
+        let defaults = UserDefaults.standard
+        guard !running, !Privacy.isOn, defaults.bool(forKey:"chapterAlerts") else { return }
+        let api = Service()
+        let owner = api.owner
+        running = true
+        defer { running = false }
+        for item in entries where item.owner == owner {
+            guard !Task.isCancelled, !Privacy.isOn, defaults.bool(forKey:"chapterAlerts") else { return }
+            guard let response = try? await api.request("/manga/\(item.id)/chapters",auth:false),
+                  let newest = Edition.parse(response["data"] as? [Object] ?? []).last,
+                  let i = entries.firstIndex(where:{$0.owner == owner && $0.id == item.id}),
+                  newest.order > entries[i].last, !Task.isCancelled, !Privacy.isOn,
+                  defaults.bool(forKey:"chapterAlerts"), Service().owner == owner else { continue }
+            entries[i].last = newest.order
+            Notices.send("new.\(owner).\(item.id)",item.book.title,"Вышла новая глава · \(newest.num)")
+        }
+    }
+}
+
+struct SavedChapter:Codable,Identifiable {
+    let id:UUID
+    let owner:Int
+    let book:Book
+    let edition:Edition
+    let leaves:[Leaf]
+    var done:Set<Int> = []
+    var failures:Set<Int> = []
+    var complete:Bool { !leaves.isEmpty && done.count == leaves.count }
+    var folder:URL { Self.root.appendingPathComponent(id.uuidString,isDirectory:true) }
+    static let root = URL.applicationSupportDirectory.appendingPathComponent("Chapters",isDirectory:true)
+    static func file(_ id:UUID,_ index:Int) -> URL {
+        root.appendingPathComponent(id.uuidString,isDirectory:true).appendingPathComponent(String(index))
+    }
+    var local:[Leaf] {
+        leaves.enumerated().map { index,leaf in
+            Leaf(copy:leaf,url:Self.file(id,index))
+        }
+    }
+}
+
+final class Transfer:NSObject,URLSessionDownloadDelegate {
+    static let shared = Transfer()
+    static let identifier = (Bundle.main.bundleIdentifier ?? "MangaLib")+".offline.v1"
+    lazy var session:URLSession = {
+        let config = URLSessionConfiguration.background(withIdentifier:Self.identifier)
+        config.sessionSendsLaunchEvents = true
+        config.httpMaximumConnectionsPerHost = 4
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.isDiscretionary = false
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        return URLSession(configuration:config,delegate:self,delegateQueue:queue)
+    }()
+    static func decode(_ task:URLSessionTask) -> (UUID,Int)? {
+        let split = (task.taskDescription ?? "").components(separatedBy:":")
+        guard split.count == 2, let key = UUID(uuidString:split[0]),let index = Int(split[1]) else { return nil }
+        return (key,index)
+    }
+    func urlSession(_ session:URLSession,downloadTask:URLSessionDownloadTask,didFinishDownloadingTo location:URL) {
+        guard let (key,index) = Self.decode(downloadTask) else { return }
+        let file = SavedChapter.file(key,index)
+        var success = false
+        if let response = downloadTask.response as? HTTPURLResponse, response.statusCode == 200,
+           let url = response.url, Leaf.location(url.absoluteString) != nil,
+           let source = CGImageSourceCreateWithURL(location as CFURL,nil), CGImageSourceGetCount(source) > 0,
+           CGImageSourceGetStatus(source) == .statusComplete {
+            do {
+                try FileManager.default.moveItem(at:location,to:file)
+                success = true
+            } catch { success = FileManager.default.fileExists(atPath:file.path) }
+        }
+        let ok = success
+        DispatchQueue.main.async { Shelf.shared.arrived(key,index,ok) }
+    }
+    func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?) {
+        guard error != nil, let (key,index) = Self.decode(task) else { return }
+        DispatchQueue.main.async { Shelf.shared.arrived(key,index,false) }
+    }
+    func urlSessionDidFinishEvents(forBackgroundURLSession session:URLSession) {
+        DispatchQueue.main.async {
+            let handler = LifeCycle.finish
+            LifeCycle.finish = nil
+            handler?()
+        }
+    }
+}
+
+@MainActor final class Shelf:ObservableObject {
+    static let shared = Shelf()
+    @Published var items:[SavedChapter] = []
+    private let manifest = SavedChapter.root.appendingPathComponent("index.json")
+    private let fs = FileManager.default
+    init() {
+        var root = SavedChapter.root
+        try? fs.createDirectory(at:root,withIntermediateDirectories:true)
+        var flags = URLResourceValues()
+        flags.isExcludedFromBackup = true
+        try? root.setResourceValues(flags)
+        if let data = try? Data(contentsOf:manifest) {
+            items = (try? JSONDecoder().decode([SavedChapter].self,from:data)) ?? []
+        }
+        let initial = Set(items.map(\.id))
+        Transfer.shared.session.getAllTasks { tasks in
+            let active = Set(tasks.compactMap(\.taskDescription))
+            DispatchQueue.main.async {
+                for i in self.items.indices where initial.contains(self.items[i].id) {
+                    let chapter = self.items[i]
+                    var restored = chapter
+                    for j in chapter.leaves.indices {
+                        if self.fs.fileExists(atPath:SavedChapter.file(chapter.id,j).path) {
+                            restored.done.insert(j)
+                            restored.failures.remove(j)
+                        } else if !active.contains("\(chapter.id.uuidString):\(j)") {
+                            restored.done.remove(j)
+                            restored.failures.insert(j)
+                        }
+                    }
+                    self.items[i] = restored
+                }
+                self.save()
+            }
+        }
+    }
+    @discardableResult private func save() -> Bool {
+        do { try JSONEncoder().encode(items).write(to:manifest,options:.atomic); return true }
+        catch { return false }
+    }
+    func entry(_ owner:Int,_ edition:Edition) -> SavedChapter? {
+        items.first { $0.owner == owner && $0.edition.id == edition.id }
+    }
+    func add(_ owner:Int,_ book:Book,_ edition:Edition,_ pages:[Leaf]) throws {
+        guard !Privacy.isOn, !pages.isEmpty, pages.allSatisfy({Leaf.location($0.url.absoluteString) != nil}), entry(owner,edition) == nil else { return }
+        let chapter = SavedChapter(id:UUID(),owner:owner,book:book,edition:edition,leaves:pages)
+        try fs.createDirectory(at:chapter.folder,withIntermediateDirectories:true)
+        items.insert(chapter,at:0)
+        guard save() else { items.removeFirst(); throw Problem("Не удалось сохранить список загрузок.") }
+        enqueue(chapter,Array(pages.indices))
+    }
+    func enqueue(_ chapter:SavedChapter,_ indices:[Int]) {
+        for j in indices {
+            var r = URLRequest(url:chapter.leaves[j].url)
+            r.setValue("https://mangalib.org/",forHTTPHeaderField:"Referer")
+            let task = Transfer.shared.session.downloadTask(with:r)
+            task.taskDescription = "\(chapter.id.uuidString):\(j)"
+            task.resume()
+        }
+    }
+    func retry(_ chapter:SavedChapter) {
+        guard let i = items.firstIndex(where:{$0.id == chapter.id}), !Privacy.isOn else { return }
+        let retry = Array(items[i].failures)
+        items[i].failures.removeAll()
+        save()
+        enqueue(chapter,retry)
+    }
+    func arrived(_ key:UUID,_ index:Int,_ success:Bool) {
+        guard let i = items.firstIndex(where:{$0.id == key}),items[i].leaves.indices.contains(index), !items[i].done.contains(index) else { return }
+        if success {
+            items[i].done.insert(index)
+            items[i].failures.remove(index)
+        } else { items[i].failures.insert(index) }
+        let chapter = items[i]
+        save()
+        if chapter.complete,UserDefaults.standard.bool(forKey:"offlineAlerts"), Service().owner == chapter.owner {
+            Notices.send(key.uuidString,"Глава доступна офлайн","\(chapter.book.title) · \(chapter.edition.title)")
+        }
+    }
+    func remove(_ chapter:SavedChapter) {
+        items.removeAll{$0.id == chapter.id}
+        save()
+        Transfer.shared.session.getAllTasks { tasks in
+            for t in tasks where Transfer.decode(t)?.0 == chapter.id { t.cancel() }
+        }
+        try? fs.removeItem(at:chapter.folder)
+    }
+}
+
+extension Service {
+    func pages(_ book:Book,_ choice:Edition) async throws -> [Leaf] {
+        let answer = try await request("/manga/\(book.id)/chapter",query:choice.query,auth:user != nil && !Privacy.isOn)
+        guard let d = answer["data"] as? Object, number(d["id"]) == choice.id,
+              (d["restricted_view"] as? Object)?["is_open"] as? Bool != false,
+              let pages = d["pages"] as? [Object], !pages.isEmpty else { throw Problem("Глава недоступна. Проверьте её на MangaLib.") }
+        let parsed = pages.enumerated().compactMap { Leaf($0.element,index:$0.offset,item:choice.id) }
+        guard parsed.count == pages.count else { throw Problem("Неизвестный формат страниц. Попробуйте другой перевод.") }
+        return parsed
+    }
+}

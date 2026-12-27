@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct Book: Identifiable {
+struct Book: Identifiable, Codable {
     let id: String
     let title: String
     let cover: URL?
@@ -12,7 +12,7 @@ struct Book: Identifiable {
         title = m["rus_name"] as? String ?? m["name"] as? String ?? slug
         page = number(row["progress"])
         let covers = m["cover"] as? Object
-        let url = covers?["thumbnail"] as? String ?? covers?["default"] as? String ?? ""
+        let url = covers?["default"] as? String ?? covers?["thumbnail"] as? String ?? ""
         cover = url.hasPrefix("https://") ? URL(string:url) : nil
     }
 }
@@ -30,11 +30,23 @@ struct Chapter {
 @MainActor extension Service {
     func mark(_ book: Book) async throws -> Mark {
         let response = try await request("/manga/\(book.id)/bookmark")
-        guard let data = response["data"] as? Object, let status = number(data["status"]),
-              let item = number(data["item_id"]), let page = number(data["progress"]), page > 0 else {
-            throw Problem("Нет закладки с номером страницы. Сохраните страницу вручную на сайте и обновите.")
+        guard let data = response["data"] as? Object, let status = number(data["status"]) else {
+            throw Problem("У тайтла ещё нет закладки MangaLib.")
         }
+        let item = number(data["item_id"]) ?? 0
+        let page = number(data["progress"]) ?? 0
         return Mark(item:item,status:status,page:page,updated:data["updated_at"] as? String)
+    }
+    func create(_ book:Book, edition:Edition, page:Int, folder:Int) async throws -> Mark {
+        guard let owner = user, folder > 0, folders[folder] != nil, page > 0, !Privacy.isOn else { throw Problem("Проверьте папку и аккаунт.") }
+        let existing = try await request("/manga/\(book.id)/bookmark")
+        guard existing["data"] is NSNull, owner == user else { throw Problem("Закладка уже существует или изменилась. Обновите карточку.") }
+        let body:Object = ["media_type":"manga","media_slug":book.id,"bookmark":["item_id":edition.id,"status":folder,"progress":String(page)] as Object,"meta":["item_number":edition.order]]
+        _ = try await request("/bookmarks",body:body)
+        let result = try await mark(book)
+        guard result.page == page, result.item == edition.id, result.status == folder else { throw Problem("Проверьте новую закладку на сайте.") }
+        try? await load(self.folder)
+        return result
     }
     func details(_ book: Book, item: Int) async throws -> Chapter {
         let path = "/manga/\(book.id)"
@@ -55,11 +67,11 @@ struct Chapter {
     }
     func update(_ book: Book, from old: Mark, chapter: Chapter, to page: Int, item: Int? = nil) async throws -> Mark {
         let target = item ?? old.item
-        guard let user, (1...chapter.count).contains(page), page != old.page || target != old.item else { throw Problem("Проверьте страницу.") }
+        guard !Privacy.isOn, let user, (1...chapter.count).contains(page), page != old.page || target != old.item else { throw Problem("Проверьте страницу.") }
         let profile = try await request("/auth/me")
         guard number((profile["data"] as? Object)?["id"]) == user else { throw Problem("Изменился профиль. Войдите заново.") }
         let current = try await mark(book)
-        guard current == old else { throw Problem("Закладка изменилась на сайте. Запись отменена. Нажмите «Обновить».") }
+        guard self.user == user, current == old else { throw Problem("Закладка изменилась на сайте. Запись отменена. Нажмите «Обновить».") }
         let body: Object = ["media_type":"manga","media_slug":book.id,"bookmark":["item_id":target,"status":old.status,"progress":String(page)] as Object,"meta":["item_number":chapter.order]]
         _ = try await request("/bookmarks", body:body)
         let result = try await mark(book)
@@ -68,118 +80,6 @@ struct Chapter {
     }
 }
 
-@main struct MangaLibApp: App {
-    @StateObject private var service = Service()
-    var body: some Scene {
-        WindowGroup {
-            Home().environmentObject(service).preferredColorScheme(.dark).tint(.mint)
-        }
-    }
-}
-struct Home: View {
-    @EnvironmentObject var api: Service
-    @State private var searching = false
-    @State private var flow: Login?
-    @State private var book: Book?
-    var body: some View {
-        NavigationStack {
-            Group {
-                if let uid = api.user { library(uid) }
-                else { welcome }
-            }
-            .disabled(api.busy)
-            .overlay { if api.busy { ProgressView().padding(22).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)) } }
-            .navigationTitle(api.user == nil ? "" : "Библиотека")
-            .toolbar {
-                if api.user != nil {
-                    ToolbarItem(placement:.topBarLeading) {
-                        Button("Поиск", systemImage:"magnifyingglass") { searching = true }.disabled(api.busy)
-                    }
-                    ToolbarItem(placement:.topBarTrailing) {
-                        Button("Обновить",systemImage:"arrow.clockwise") { api.perform { try await api.reload() } }.disabled(api.busy)
-                    }
-                }
-            }
-        }
-        .onAppear { api.perform { try await api.restore() } }
-        .sheet(item:$flow) { pending in
-            NavigationStack {
-                LoginPage(flow:pending) { result in
-                    guard flow?.id == pending.id else { return }
-                    flow = nil
-                    api.perform {
-                        let code = try result.get()
-                        try await api.exchange(["grant_type":"authorization_code","redirect_uri":Login.redirect,"code":code,"code_verifier":pending.secret])
-                        try await api.restore()
-                    }
-                }
-                .navigationTitle("LibSocial").navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("Закрыть") { flow = nil } }
-            }
-        }
-        .sheet(item:$book) { selected in Contents(book:selected).environmentObject(api) }
-        .sheet(isPresented:$searching) { CatalogSearch().environmentObject(api) }
-        .alert("MangaLib",isPresented:Binding(get:{api.issue != nil && book == nil},set:{if !$0 {api.issue = nil}})) {
-            Button("Закрыть") { api.issue = nil }
-        } message: { Text(api.issue ?? "") }
-    }
-    var welcome: some View {
-        VStack(spacing:18) {
-            Spacer()
-            Image(systemName:"book.pages.fill").font(.system(size:62)).foregroundStyle(.mint)
-            Text("MangaLib").font(.system(size:43,weight:.bold,design:.rounded))
-            Text("Ваши закладки и прогресс чтения").foregroundStyle(.secondary)
-            Spacer()
-            Button { flow = Login() } label: {
-                Label("Войти через LibSocial",systemImage:"person.crop.circle").font(.headline).frame(maxWidth:.infinity).padding(.vertical,9)
-            }.buttonStyle(.borderedProminent).foregroundStyle(.black)
-            if Session.restore() != nil {
-                Button("Повторить подключение") { api.perform { try await api.restore() } }
-                Button("Сбросить вход",role:.destructive) { api.logout() }
-            }
-            Text("MangaLib · 0.2.0 · сборка \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")").font(.footnote).foregroundStyle(.secondary)
-        }.padding(24).frame(maxWidth:480)
-    }
-    func library(_ uid: Int) -> some View {
-        List {
-            Section {
-                HStack {
-                    Image(systemName:"person.crop.circle.fill").foregroundStyle(.mint).font(.largeTitle)
-                    VStack(alignment:.leading) {
-                        Text(api.name).bold()
-                        Text("ID \(String(uid))").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Выйти",role:.destructive) { api.logout() }.buttonStyle(.borderless)
-                }
-                if let message = api.warning { Text(message).foregroundStyle(.orange) }
-                Menu {
-                    ForEach(api.folders.keys.sorted(),id:\.self) { key in
-                        Button(api.folders[key] ?? "") { api.perform { try await api.load(key) } }
-                    }
-                } label: { Label(api.folders[api.folder] ?? "Все папки",systemImage:"folder") }
-            }
-            Section("Сначала обновлённые") {
-                if api.books.isEmpty && !api.busy { Text("В папке пока нет тайтлов").foregroundStyle(.secondary) }
-                ForEach(api.books) { entry in
-                    Button { book = entry } label: {
-                        HStack(spacing:13) {
-                            BookCover(url:entry.cover)
-                                .frame(width:48,height:68).clipShape(RoundedRectangle(cornerRadius:8))
-                            VStack(alignment:.leading,spacing:6) {
-                                Text(entry.title).font(.headline).lineLimit(2).foregroundStyle(.white)
-                                Text(entry.page.map{"Страница \($0)"} ?? "Открыть главы").font(.subheadline)
-                            }
-                            Spacer()
-                            Image(systemName:"chevron.right").foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                if api.more { Button("Показать ещё") { api.perform { try await api.load(api.folder,append:true) } } }
-            }
-        }.scrollContentBackground(.hidden).background(Color.black)
-    }
-}
 struct Editor: View {
     let book: Book
     @EnvironmentObject var api: Service
@@ -225,7 +125,7 @@ struct Editor: View {
                             Slider(value:Binding(get:{Double(page)},set:{page = Int($0)}),in:1...Double(info.count),step:1)
                         }
                         Button("Сохранить на MangaLib") { confirm = true }.disabled(page == mark.page)
-                        if saved && page == mark.page { Label("Сервер подтвердил позицию",systemImage:"checkmark.circle.fill").foregroundStyle(.mint) }
+                        if saved && page == mark.page { Label("Сервер подтвердил позицию",systemImage:"checkmark.circle.fill").foregroundStyle(.tint) }
                     }
                     .confirmationDialog("Изменить страницу с \(mark.page) на \(page)?",isPresented:$confirm,titleVisibility:.visible) {
                         Button("Сохранить страницу \(page)") {

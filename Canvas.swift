@@ -1,21 +1,18 @@
 import SwiftUI
 import ImageIO
 
-private enum Artwork {
+enum Artwork {
     static let http:URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.httpMaximumConnectionsPerHost = 4
         c.timeoutIntervalForRequest = 24
-        c.urlCache = URLCache(memoryCapacity:16*1024*1024,diskCapacity:0)
+        c.urlCache = nil
         return URLSession(configuration:c)
     }()
     static func image(_ url:URL, width:CGFloat) async throws -> UIImage {
-        var request = URLRequest(url:url)
-        request.setValue("https://mangalib.org/", forHTTPHeaderField:"Referer")
-        let (bytes,response) = try await http.data(for:request)
+        let bytes = try await PageBytes.shared.get(url)
         try Task.checkCancellation()
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let source = CGImageSourceCreateWithData(bytes as CFData,nil),
+        guard let source = CGImageSourceCreateWithData(bytes as CFData,nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
               let w = props[kCGImagePropertyPixelWidth] as? Double,
               let h = props[kCGImagePropertyPixelHeight] as? Double, w > 0, h > 0 else { throw Problem("Нет изображения") }
@@ -90,16 +87,19 @@ struct PageCanvas:UIViewRepresentable {
     let jump:Int
     let changed:(Spot,Bool)->Void
     let tap:()->Void
+    let next:()->Void
     func makeUIView(context:Context) -> PageStrip { PageStrip(self) }
     func updateUIView(_ ui:PageStrip,context:Context) {
         let moved = ui.model.jump != jump
+        let resized = ui.model.leaves.count != leaves.count
         ui.model = self
+        if resized { ui.rebuild() }
         if moved { ui.move(start) }
     }
     static func dismantleUIView(_ ui:PageStrip,coordinator:()) { ui.clear() }
 }
 
-final class PageStrip:UIScrollView {
+final class PageStrip:UIScrollView,UIScrollViewDelegate {
     var model:PageCanvas
     private var boxes:[CGRect] = []
     private var active:[Int:LeafView] = [:]
@@ -116,11 +116,27 @@ final class PageStrip:UIScrollView {
         showsHorizontalScrollIndicator = false
         showsVerticalScrollIndicator = false
         isPagingEnabled = model.mode != 0
+        alwaysBounceVertical = model.mode == 0
+        alwaysBounceHorizontal = model.mode != 0
+        delegate = self
         let gesture = UITapGestureRecognizer(target:self,action:#selector(tapped(_:)))
         addGestureRecognizer(gesture)
     }
     required init?(coder:NSCoder) { fatalError() }
     @objc private func tapped(_ gesture: UITapGestureRecognizer) { if !(hitTest(gesture.location(in:self), with:nil) is UIControl) { model.tap() } }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        guard lastReady == true, let end = model.leaves.last,
+              active[model.leaves.count-1]?.picture.image != nil,
+              PageRules.next(mode:model.mode,x:contentOffset.x,y:contentOffset.y,
+                  endX:contentSize.width-bounds.width,endY:contentSize.height-bounds.height) else { return }
+        if last.page != end.page { model.changed(Spot(last.item,end.page,end.id),true) }
+        model.next()
+    }
+    func rebuild() {
+        size = .zero
+        lastReady = nil
+        setNeedsLayout()
+    }
     func clear() {
         for v in active.values { v.work?.cancel(); v.removeFromSuperview() }
         active.removeAll()
@@ -129,9 +145,9 @@ final class PageStrip:UIScrollView {
         last = spot
         lastReady = nil
         guard !boxes.isEmpty else { return }
-        let i = model.leaves.firstIndex(where:{$0.id == spot.leaf}) ?? min(boxes.count-1,max(0,spot.page-1))
+        let i = model.leaves.firstIndex(where:{$0.id == spot.leaf}) ?? PageRules.index(model.leaves,at:spot.page)
         let rect = boxes[i]
-        let y = rect.minY + rect.height*CGFloat(spot.fraction)
+        let y = rect.minY + rect.height*CGFloat(model.leaves[i].page == spot.page ? spot.fraction : 0)
         setContentOffset(CGPoint(x:rect.minX,y:max(0,min(contentSize.height-bounds.height,y))),animated:false)
         setNeedsLayout()
     }
@@ -159,12 +175,13 @@ final class PageStrip:UIScrollView {
         let point = CGPoint(x:bounds.midX,y:vertical ? max(0,bounds.minY)+1 : bounds.midY)
         guard let i = boxes.firstIndex(where:{$0.contains(point)}) else { return }
         let visible = boxes.indices.filter{boxes[$0].intersects(bounds)}
-        let keep = Set(visible + [i-1,i+1]).filter{boxes.indices.contains($0)}
+        let ahead = visible.last ?? i
+        let keep = Set(visible + [i,i-1,ahead+1,ahead+2]).filter{boxes.indices.contains($0)}
         for id in Array(active.keys) where !keep.contains(id) {
             active[id]?.work?.cancel()
             active.removeValue(forKey:id)?.removeFromSuperview()
         }
-        for id in [i] + Array(keep) {
+        for id in [i] + keep.sorted() {
             if active[id] == nil {
                 let v = LeafView(frame:boxes[id])
                 v.source = model.leaves[id].url
@@ -178,7 +195,7 @@ final class PageStrip:UIScrollView {
         }
         let progress = vertical ? max(0,min(1,(bounds.minY-boxes[i].minY)/boxes[i].height)) : 0
         let ready = active[i]?.picture.image != nil
-        let spot = Spot(model.start.item,i+1,model.leaves[i].id,Double(progress))
+        let spot = Spot(model.start.item,model.leaves[i].page,model.leaves[i].id,Double(progress))
         if lastReady != ready || spot.page != last.page || spot.fraction != last.fraction {
             last = spot
             lastReady = ready

@@ -279,6 +279,11 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
     @Published var folder = 0
     @Published var books: [Book] = []
     @Published var more = false
+    @Published var avatar: URL?
+    private var generation = 0
+    private var refreshing: Task<Void,Error>?
+    var owner:Int { user ?? (session == nil ? 0 : UserDefaults.standard.integer(forKey:"lastAccount")) }
+    var hasLogin:Bool { session != nil }
     private var page = 0
     private var session = Session.restore()
     private let http = URLSession(configuration:.ephemeral, delegate: RedirectGuard(), delegateQueue:nil)
@@ -294,6 +299,11 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
     }
     func logout() {
         let result = SecItemDelete(Session.key as CFDictionary)
+        generation += 1
+        refreshing?.cancel()
+        refreshing = nil
+        avatar = nil
+        UserDefaults.standard.removeObject(forKey:"lastAccount")
         session = nil
         user = nil
         name = ""
@@ -314,9 +324,12 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         session = next
         do { try next.save(); warning = nil } catch { warning = error.localizedDescription }
     }
-    func request(_ path: String, query: [String:String] = [:], body: Object? = nil, auth: Bool = true, retry: Bool = true) async throws -> Object {
+    func request(_ path: String, query: [String:String] = [:], body: Object? = nil, auth: Bool = true, retry: Bool = true, fields:[String] = []) async throws -> Object {
         guard let base = URL(string:"https://api.cdnlibs.org/api"+path), base.host == "api.cdnlibs.org" else { throw Problem("Неверный адрес запроса.") }
-        var r = URLRequest(url:query.isEmpty ? base : base.appending(queryItems:query.map{URLQueryItem(name:$0.key,value:$0.value)}),cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:22)
+        let epoch = generation
+        let sent = session?.access
+        let items = query.map{URLQueryItem(name:$0.key,value:$0.value)} + fields.map{URLQueryItem(name:"fields[]",value:$0)}
+        var r = URLRequest(url:items.isEmpty ? base : base.appending(queryItems:items),cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:22)
         r.allHTTPHeaderFields = ["Accept":"application/json","Site-Id":"1","Referer":"https://mangalib.org/","Origin":"https://mangalib.org"]
         if auth {
             guard let s = session else { throw Problem("Нужно войти снова.") }
@@ -327,11 +340,24 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
             r.httpBody = try JSONSerialization.data(withJSONObject:body)
             r.setValue("application/json",forHTTPHeaderField:"Content-Type")
         }
+        try Task.checkCancellation()
+        if path == "/bookmarks", body != nil, Privacy.isOn { throw Problem("Включён приватный режим.") }
         let (bytes,response) = try await http.data(for:r)
+        guard generation == epoch else { throw CancellationError() }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 && auth && retry, let token = session?.refresh {
-            try await exchange(["grant_type":"refresh_token","refresh_token":token,"scope":""])
-            return try await request(path,query:query,body:body,auth:true,retry:false)
+            if sent == session?.access {
+                if let refreshing { try await refreshing.value }
+                else {
+                    let task = Task { @MainActor in
+                        defer { if self.generation == epoch { self.refreshing = nil } }
+                        try await self.exchange(["grant_type":"refresh_token","refresh_token":token,"scope":""])
+                    }
+                    refreshing = task
+                    try await task.value
+                }
+            }
+            return try await request(path,query:query,body:body,auth:true,retry:false,fields:fields)
         }
         let stage: String
         switch path {
@@ -348,7 +374,10 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         guard session != nil else { return }
         let response = try await request("/auth/me")
         guard let d = response["data"] as? Object, let id = number(d["id"]) else { throw Problem("Не удалось подтвердить профиль.") }
+        UserDefaults.standard.set(id,forKey:"lastAccount")
         user = id
+        let pictures = d["avatar"] as? Object
+        avatar = (pictures?["default"] as? String ?? pictures?["thumbnail"] as? String).flatMap { $0.hasPrefix("https://") ? URL(string:$0) : nil }
         name = d["username"] as? String ?? "Профиль \(id)"
         try await reload()
     }

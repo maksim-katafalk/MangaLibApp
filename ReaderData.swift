@@ -4,7 +4,7 @@ func number(_ value: Any?) -> Int? {
     return (value as? String).flatMap(Int.init)
 }
 
-struct Edition: Identifiable {
+struct Edition: Identifiable, Codable {
     let id: Int
     let order: Int
     let volume: String
@@ -38,7 +38,8 @@ struct Edition: Identifiable {
     }
 }
 
-struct Leaf {
+struct Leaf: Codable {
+    let page:Int
     let id:Int
     let url:URL
     let ratio:Double
@@ -49,7 +50,14 @@ struct Leaf {
               let url = Self.location(path) else { return nil }
         self.id = id
         self.url = url
+        self.page = index+1
         ratio = Double(h)/Double(w)
+    }
+    init(copy:Leaf,url:URL) {
+        page = copy.page
+        id = copy.id
+        ratio = copy.ratio
+        self.url = url
     }
     static func location(_ path:String) -> URL? {
         let relative = String(path.drop(while:{$0 == "/"}))
@@ -101,7 +109,53 @@ struct Spot: Codable {
         Spot(123,1,1,0.42).write(key)
         Spot(124,4).write(key)
         precondition(Spot.read(key)?.item == 124 && Spot.read(key+".123")?.fraction == 0.42)
+        precondition(PageRules.suspicious("Подписывайтесь на наш канал! t.me/team"))
+        precondition(!PageRules.suspicious("Я переводчик. Встретимся завтра?"))
+        precondition(PageRules.next(mode:0,x:0,y:344,endX:0,endY:300))
+        precondition(!PageRules.next(mode:0,x:0,y:300,endX:0,endY:300))
+        precondition(PageRules.next(mode:1,x:250,y:0,endX:200,endY:0))
+        precondition(PageRules.next(mode:2,x:-45,y:0,endX:200,endY:0))
+        var third = page
+        third["slug"] = 3
+        third["id"] = 3
+        let pages = [image!,Leaf(third,index:2,item:123)!]
+        precondition(PageRules.index(pages,at:2) == 1 && pages[1].page == 3)
+        let stored = try! JSONEncoder().encode(pages)
+        let restored = try! JSONDecoder().decode([Leaf].self,from:stored)
+        precondition(restored[1].page == 3)
+        UserDefaults.standard.set(true,forKey:"privateReading")
+        precondition(!Privacy.autoSync)
+        UserDefaults.standard.removeObject(forKey:"privateReading")
         print("Reader checks passed")
     }
 }
 #endif
+
+enum Privacy {
+    static var isOn: Bool { UserDefaults.standard.bool(forKey:"privateReading") }
+    static var autoSync: Bool { !isOn && !UserDefaults.standard.bool(forKey:"manualOnly") }
+}
+
+enum PageRules {
+    static func suspicious(_ text:String) -> Bool {
+        let t = text.lowercased().replacingOccurrences(of:" ",with:"")
+        let links = ["t.me/", "vk.com/", "boosty.to/", "discord.gg/", "patreon.com/", "telegram.me/", "vk.ru/"]
+        let calls = ["подписывай", "подпишись", "подпишитесь", "вступай", "поддержать", "раньшевсех", "нашканал", "нашагруппа", "наборвкоманду", "нашдискорд", "промокод"]
+        let credits = ["переводчик", "перевод:", "тайпсет", "клинер", "редактор:", "переводкоманды", "сканлейт", "клин:", "тайп:", "переведено"]
+        let linkCount = links.filter { t.contains($0) }.count
+        let creditCount = credits.filter { t.contains($0) }.count
+        let call = calls.contains { t.contains($0) }
+        return linkCount > 1 || (linkCount > 0 && (call || creditCount > 0)) ||
+            (call && (creditCount > 0 || t.contains("телеграм") || t.contains("бусти"))) || creditCount >= 3
+    }
+    static func next(mode:Int,x:Double,y:Double,endX:Double,endY:Double) -> Bool {
+        switch mode {
+        case 0: return y - max(0,endY) >= 44
+        case 1: return x - max(0,endX) >= 44
+        default: return x <= -44
+        }
+    }
+    static func index(_ leaves:[Leaf], at page:Int) -> Int {
+        leaves.firstIndex { $0.page >= page } ?? max(0,leaves.count-1)
+    }
+}
