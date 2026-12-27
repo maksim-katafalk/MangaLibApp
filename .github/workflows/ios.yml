@@ -1,0 +1,23 @@
+name: iOS
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MangaLib-test
+          path: |
+            build/MangaLib.ipa
+            build/SHA256.txt
+          if-no-files-found: error
