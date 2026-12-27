@@ -19,9 +19,13 @@ private struct InAppSafari:UIViewControllerRepresentable {
     final class Coordinator:NSObject,SFSafariViewControllerDelegate {
         let done:DismissAction
         init(done:DismissAction) { self.done = done }
-        func safariViewControllerDidFinish(_ controller:SFSafariViewController) { done() }
+        func safariViewControllerDidFinish(_ controller:SFSafariViewController) {
+            Task { @MainActor in self.done() }
+        }
         func safariViewController(_ controller:SFSafariViewController,didCompleteInitialLoad didLoadSuccessfully:Bool) {
-            if !didLoadSuccessfully { EventLog.shared.write(.network,"Браузер не открыл страницу",failed:true) }
+            if !didLoadSuccessfully {
+                Task { @MainActor in EventLog.shared.write(.network,"Браузер не открыл страницу",failed:true) }
+            }
         }
     }
 }
