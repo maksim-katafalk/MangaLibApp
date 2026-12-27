@@ -29,7 +29,7 @@ for scale in 2 3; do
   sips -z $((60*scale)) $((60*scale)) Icon.png --out "$app/Icon60@${scale}x.png"
 done
 test -x "$app/MangaLib"
-xcrun lipo -verify_arch arm64 "$app/MangaLib"
+xcrun lipo "$app/MangaLib" -verify_arch arm64
 codesign --remove-signature "$app/MangaLib" || true
 cd build
 zip -qr MangaLib.ipa Payload
