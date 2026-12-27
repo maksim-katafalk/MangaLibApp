@@ -26,6 +26,7 @@ struct Home:View {
     @State private var selection = 0
     @State private var lastChecked = Date.distantPast
     func resumePending() {
+        DownloadQueue.shared.wake(api)
         guard Privacy.autoSync, OfflineSync.shared.entries.contains(where:{$0.owner == api.owner}) else { return }
         if api.user != nil { Task { await OfflineSync.shared.drain(api) } }
         else if api.hasLogin && !api.busy { api.perform { try await api.restore() } }
@@ -69,7 +70,9 @@ struct Home:View {
             if state == .active { refresh() }
             if state == .background { LifeCycle.plan() }
         }
+        .onChange(of:api.user) { _,_ in DownloadQueue.shared.wake(api) }
         .onChange(of:incognito) { _,_ in
+            DownloadQueue.shared.wake(api)
             LifeCycle.plan()
             Task { await PageBytes.shared.releaseMemory() }
         }

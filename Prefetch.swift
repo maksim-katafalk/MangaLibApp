@@ -1,6 +1,5 @@
 import Foundation
 import ImageIO
-import Vision
 import CryptoKit
 
 actor PageBytes {
@@ -94,28 +93,8 @@ actor PageBytes {
             }
         }
     }
-    nonisolated static func credits(in pages:[Leaf]) async -> Set<Int> {
-        var result = Set<Int>()
-        guard pages.count >= 4 else { return result }
-        for i in pages.indices where i < 2 || i >= pages.count - 3 {
-            guard !Task.isCancelled else { return [] }
-            let p = pages[i]
-            guard p.ratio < 3.8, let data = try? await shared.get(p.url), !Task.isCancelled else { continue }
-            let matched:Bool = autoreleasepool {
-                guard let source = CGImageSourceCreateWithData(data as CFData,nil),
-                      let image = CGImageSourceCreateThumbnailAtIndex(source,0,
-                          [kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:1550] as CFDictionary) else { return false }
-                let request = VNRecognizeTextRequest()
-                request.recognitionLevel = .accurate
-                request.recognitionLanguages = ["ru-RU","en-US"]
-                request.usesLanguageCorrection = false
-                let handler = VNImageRequestHandler(cgImage:image,options:[:])
-                do { try handler.perform([request]) } catch { return false }
-                let words = (request.results ?? []).compactMap{$0.topCandidates(1).first?.string}.joined(separator:" ")
-                return PageRules.suspicious(words)
-            }
-            if matched { result.insert(p.page) }
-        }
-        return result.count == pages.count ? [] : result
+    nonisolated static func credit(_ leaf:Leaf) async -> Bool {
+        guard !Task.isCancelled, let data = try? await shared.get(leaf.url), !Task.isCancelled else { return false }
+        return CreditOCR.check(data)
     }
 }

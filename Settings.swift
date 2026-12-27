@@ -9,11 +9,11 @@ struct LibraryView:View {
         List {
             Section {
                 NavigationLink { OfflineView() } label: {
-                    Label("Загрузки",systemImage:"arrow.down.circle.fill")
+                    Label("Загрузки",systemImage:"arrow.down.circle.fill").foregroundStyle(.tint)
                     Spacer()
                     Text("\(shelf.items.filter{$0.owner == api.owner && $0.complete}.count)").foregroundStyle(.secondary)
                 }
-                NavigationLink { Watchlist() } label: { Label("Отслеживаемые",systemImage:"bell") }
+                NavigationLink { Watchlist() } label: { Label("Отслеживаемые",systemImage:"bell").foregroundStyle(.tint) }
             }
             if api.user == nil {
                 Section("Закладки на сайте") {
@@ -90,6 +90,7 @@ struct OfflineView:View {
     @EnvironmentObject var api:Service
     @ObservedObject var shelf = Shelf.shared
     @AppStorage("privateReading") var incognito = false
+    @ObservedObject var batches = DownloadQueue.shared
     @State private var selected:SavedChapter?
     var chapters:[SavedChapter] { shelf.items.filter{$0.owner == api.owner} }
     var body:some View {
@@ -109,8 +110,8 @@ struct OfflineView:View {
                 }
             }.swipeActions { Button("Удалить",role:.destructive) { shelf.remove(chapter) } }
         }.overlay {
-            if chapters.isEmpty { ContentUnavailableView("Загрузок пока нет",systemImage:"arrow.down.circle",description:Text("Нажмите на стрелку рядом с главой в карточке тайтла.")) }
-        }.navigationTitle("Загрузки")
+            if chapters.isEmpty && !batches.batches.contains(where:{$0.owner == api.owner}) { ContentUnavailableView("Загрузок пока нет",systemImage:"arrow.down.circle",description:Text("Нажмите на стрелку рядом с главой в карточке тайтла.")) }
+        }.safeAreaInset(edge:.top) { QueueStatus() }.navigationTitle("Загрузки").onAppear { batches.wake(api) }
         .fullScreenCover(item:$selected) { chapter in
             let key = "place.\(chapter.owner).\(chapter.book.id)"
             let editions = chapters.filter{$0.book.id == chapter.book.id && $0.complete}.map(\.edition).sorted{$0.order < $1.order}
@@ -143,6 +144,9 @@ struct SettingsView:View {
     @AppStorage("privateReading") var incognito = false
     @AppStorage("accent") var accent = 0
     @AppStorage("searchList") var rows = false
+    @AppStorage("searchColumns") var columns = 3
+    @AppStorage("chapterStyle") var chapterStyle = 0
+    var chosen:Color { Accent.color(accent) }
     @AppStorage("manualOnly") var manualOnly = false
     @AppStorage("reader.mode") var mode = 0
     @AppStorage("noAdvance") var noAdvance = false
@@ -166,9 +170,10 @@ struct SettingsView:View {
                 }
                 Link("Изменить аватар на MangaLib",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/settings/info/avatar")!)
                 Link("Редактировать профиль",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/settings/info")!)
-                NavigationLink("Статистика чтения") { StatisticsView(uid:uid) }
+
                 Button("Обновить профиль") { api.perform { try await api.restore() } }.disabled(api.busy)
             } else { SignIn() }
+            NavigationLink { InsightsView() } label: { Label("Статистика чтения",systemImage:"chart.bar.fill").foregroundStyle(chosen) }
             if let warning = api.warning { Text(warning).font(.footnote).foregroundStyle(.orange) }
             if api.hasLogin { Button("Выйти",role:.destructive) { confirmLogout = true }.disabled(api.busy) }
         }
@@ -186,22 +191,48 @@ struct SettingsView:View {
                     }
                 }
             }
-            Picker("Поиск",selection:$rows) { Text("Сетка постеров").tag(false); Text("Список").tag(true) }
+            NavigationLink { LayoutOptions() } label: {
+                LabeledContent("Отображение поиска") {
+                    Text(rows ? "Список" : "\(columns) столбца").foregroundStyle(chosen)
+                }.foregroundStyle(chosen)
+            }
+            NavigationLink { LayoutOptions(chapters:true) } label: {
+                LabeledContent("Список глав") {
+                    Text(ChapterPreview.names[min(max(0,chapterStyle),2)]).foregroundStyle(chosen)
+                }.foregroundStyle(chosen)
+            }
         }
     }
-    var reading:some View {
+    @ViewBuilder var reading:some View {
         Section {
             Toggle("Приватный режим",isOn:$incognito)
-            Toggle("Автосинхронизация",isOn:Binding(get:{!manualOnly},set:{manualOnly = !$0})).disabled(incognito)
-            Picker("Чтение",selection:$mode) {
-                Text("Лента").tag(0)
-                Text("Слева направо").tag(1)
-                Text("Справа налево").tag(2)
+        } header: { Text("Читалка") } footer: {
+            Text("Скрывает историю, приостанавливает статистику и сохранение прогресса. Новые загрузки, уведомления и дисковый кеш страниц отключены.")
+        }
+        Section {
+            Toggle("Автосинхронизация",isOn:Binding(get:{!incognito && !manualOnly},set:{ manualOnly = !$0 })).disabled(incognito)
+        } footer: {
+            Text("Отправляет позицию на MangaLib после паузы в чтении. Для новой закладки один раз выберите папку в читалке.")
+        }
+        Section {
+            Menu {
+                Picker("Чтение",selection:$mode) {
+                    Text("Лента").tag(0)
+                    Text("Слева направо").tag(1)
+                    Text("Справа налево").tag(2)
+                }
+            } label: {
+                HStack { Text("Чтение").foregroundStyle(Color.primary); Spacer()
+                    Text(mode == 0 ? "Лента" : mode == 1 ? "Слева направо" : "Справа налево")
+                    Image(systemName:"chevron.up.chevron.down").font(.caption)
+                }.foregroundStyle(chosen)
             }
             Toggle("Продолжать следующую главу",isOn:Binding(get:{!noAdvance},set:{noAdvance = !$0}))
+        }
+        Section {
             Toggle("Скрывать рекламу · бета",isOn:$hideCredits)
-        } header: { Text("Читалка") } footer: {
-            Text("Приватный режим отключает историю, запись прогресса, загрузки и дисковый кеш новых страниц. Для синхронизации нужна закладка MangaLib. Бета-фильтр проверяет текст на крайних страницах. Скрытые страницы можно вернуть в меню читалки.")
+        } footer: {
+            Text("На устройстве проверяются первые и последние три страницы. Фильтр ищет рекламу, набор в команду и титры. Ошибочно скрытые страницы можно вернуть через меню читалки.")
         }
     }
     func permission(_ value:Binding<Bool>) -> Binding<Bool> {
@@ -223,22 +254,23 @@ struct SettingsView:View {
             Section {
                 Toggle("Новые главы",isOn:permission($chapters)).disabled(incognito)
                 Toggle("Загрузка завершена",isOn:permission($files)).disabled(incognito)
-                NavigationLink("Отслеживаемые") { Watchlist() }
+                NavigationLink { Watchlist() } label: { Text("Отслеживаемые").foregroundStyle(chosen) }
             } header: { Text("Уведомления") } footer: {
                 Text("Колокольчик в карточке включает отслеживание на этом устройстве. Обновления проверяются при открытии и когда iOS разрешает фоновую работу.")
             }
             Section("На устройстве") {
                 if !incognito { LabeledContent("Тайтлов в истории",value:String(Visit.list(api.owner).count)) }
-                NavigationLink("Загрузки") { OfflineView() }
+                NavigationLink { OfflineView() } label: { Text("Загрузки").foregroundStyle(chosen) }
                 Button("Очистить кеш · \(ByteCountFormatter.string(fromByteCount:Int64(cache),countStyle:.file))") {
                     Task { await PageBytes.shared.clear(); cache = await PageBytes.shared.size() }
                 }
                 Text("Скачанные главы останутся на устройстве.").font(.footnote).foregroundStyle(.secondary)
             }
             Section {
-                Text("MangaLib · 0.3.1 · сборка \(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—")").font(.footnote).foregroundStyle(.secondary)
+                Text("MangaLib · 0.4.0 · сборка \(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—")").font(.footnote).foregroundStyle(.secondary)
             }
-        }.navigationTitle("Настройки").task { cache = await PageBytes.shared.size() }
+        }.toggleStyle(ContrastToggle(color:chosen,white:accent == 0))
+        .navigationTitle("Настройки").task { cache = await PageBytes.shared.size() }
         .onChange(of:manualOnly) { _,manual in if manual { OfflineSync.shared.forget(api.owner) } }
         .confirmationDialog("Выйти из аккаунта? Загрузки профиля будут скрыты до следующего входа.",isPresented:$confirmLogout,titleVisibility:.visible) {
             Button("Выйти",role:.destructive) { api.logout() }

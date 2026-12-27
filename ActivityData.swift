@@ -1,0 +1,91 @@
+import Foundation
+
+struct ActivityDay:Codable {
+    var pages = Set<Int>()
+    var chapters = Set<Int>()
+    var books = Set<String>()
+    var seconds = 0
+}
+
+struct ActivityData:Codable {
+    var days = [Int:ActivityDay]()
+    static var calendar:Calendar {
+        var c = Calendar(identifier:.gregorian)
+        c.timeZone = .current
+        c.firstWeekday = 2
+        return c
+    }
+    static func key(_ date:Date) -> Int {
+        let c = calendar.dateComponents([.year,.month,.day],from:date)
+        return (c.year ?? 0)*10000 + (c.month ?? 0)*100 + (c.day ?? 0)
+    }
+    static func shift(_ date:Date,_ days:Int) -> Date {
+        calendar.date(byAdding:.day,value:days,to:date) ?? date
+    }
+    mutating func record(_ date:Date,book:String,chapter:Int,page:Int,seconds:Int = 0) {
+        let k = Self.key(date)
+        days[k,default:ActivityDay()].books.insert(book)
+        days[k,default:ActivityDay()].chapters.insert(chapter)
+        days[k,default:ActivityDay()].pages.insert(page)
+        days[k,default:ActivityDay()].seconds += max(0,seconds)
+    }
+    func streak(_ now:Date) -> (current:Int,best:Int) {
+        var previous:Int?
+        var run = 0
+        var best = 0
+        for k in days.keys.sorted() where k <= Self.key(now) {
+            var date = DateComponents()
+            date.year = k/10000; date.month = k/100%100; date.day = k%100
+            guard let day = Self.calendar.date(from:date) else { continue }
+            run = previous == Self.key(Self.shift(day,-1)) ? run+1 : 1
+            previous = k
+            best = max(best,run)
+        }
+        let current = previous == Self.key(now) || previous == Self.key(Self.shift(now,-1))
+        return (current ? run : 0,best)
+    }
+    func totals(year:Int) -> ActivityDay {
+        var total = ActivityDay()
+        for (k,v) in days where k/10000 == year {
+            total.pages.formUnion(v.pages)
+            total.chapters.formUnion(v.chapters)
+            total.books.formUnion(v.books)
+            total.seconds += v.seconds
+        }
+        return total
+    }
+    func months(year:Int) -> [Int] {
+        var seen = Set<Int>()
+        var counts = Array(repeating:0,count:12)
+        for k in days.keys.sorted() where k/10000 == year {
+            let month = k/100%100 - 1
+            guard counts.indices.contains(month),let entry = days[k] else { continue }
+            for item in entry.chapters where seen.insert(item).inserted { counts[month] += 1 }
+        }
+        return counts
+    }
+}
+#if ACTIVITY_TESTS
+@main enum ActivityTests {
+    static func main() {
+        var log = ActivityData()
+        let d = ActivityData.calendar.date(from:DateComponents(year:2026,month:12,day:31))!
+        let next = ActivityData.shift(d,1)
+        log.record(d,book:"a",chapter:1,page:9,seconds:10)
+        log.record(d,book:"a",chapter:1,page:9,seconds:9)
+        log.record(d,book:"a",chapter:2,page:10)
+        log.record(next,book:"a",chapter:3,page:11)
+        let total = log.totals(year:2026)
+        precondition(total.books.count == 1 && total.chapters.count == 2 && total.pages.count == 2 && total.seconds == 19)
+        precondition(log.months(year:2026)[11] == 2 && log.months(year:2027)[0] == 1)
+        precondition(log.streak(next).current == 2)
+        precondition(log.streak(ActivityData.shift(next,1)).current == 2)
+        precondition(log.streak(ActivityData.shift(next,2)).current == 0)
+        precondition(log.streak(ActivityData.shift(next,2)).best == 2)
+        let buffer = try! JSONEncoder().encode(log)
+        let decoded = try! JSONDecoder().decode(ActivityData.self,from:buffer)
+        precondition(decoded.days.count == 2)
+        print("Activity checks passed")
+    }
+}
+#endif

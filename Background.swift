@@ -72,7 +72,8 @@ struct Followed:Codable,Identifiable {
             entries.removeAll{$0.id == book.id && $0.owner == owner}
             return true
         }
-        guard !Privacy.isOn, let last = list.map(\.order).max(), await Notices.enable() else { return false }
+        guard !Privacy.isOn, await Notices.enable() else { return false }
+        let last = list.map(\.order).max() ?? Int.min
         if !contains(book,owner) { entries.append(Followed(book:book,owner:owner,last:last)) }
         UserDefaults.standard.set(true,forKey:"chapterAlerts")
         LifeCycle.plan()
@@ -201,6 +202,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
                     self.items[i] = restored
                 }
                 self.save()
+                DownloadQueue.shared.wake()
             }
         }
     }
@@ -250,7 +252,10 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
             items[i].failures.remove(index)
         } else { items[i].failures.insert(index) }
         let chapter = items[i]
-        save()
+        if chapter.done.count + chapter.failures.count == chapter.leaves.count {
+            save()
+            DownloadQueue.shared.wake()
+        }
         if chapter.complete,UserDefaults.standard.bool(forKey:"offlineAlerts"), Service().owner == chapter.owner {
             Notices.send(key.uuidString,"Глава доступна офлайн","\(chapter.book.title) · \(chapter.edition.title)")
         }
@@ -262,6 +267,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
             for t in tasks where Transfer.decode(t)?.0 == chapter.id { t.cancel() }
         }
         try? fs.removeItem(at:chapter.folder)
+        DownloadQueue.shared.wake()
     }
 }
 

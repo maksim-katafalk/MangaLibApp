@@ -91,7 +91,7 @@ struct PageCanvas:UIViewRepresentable {
     func makeUIView(context:Context) -> PageStrip { PageStrip(self) }
     func updateUIView(_ ui:PageStrip,context:Context) {
         let moved = ui.model.jump != jump
-        let resized = ui.model.leaves.count != leaves.count
+        let resized = ui.model.leaves.map(\.id) != leaves.map(\.id)
         ui.model = self
         if resized { ui.rebuild() }
         if moved { ui.move(start) }
@@ -134,6 +134,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     }
     func rebuild() {
         size = .zero
+        boxes = []
         lastReady = nil
         setNeedsLayout()
     }

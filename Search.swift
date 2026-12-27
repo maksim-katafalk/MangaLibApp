@@ -61,6 +61,7 @@ struct CatalogSearch:View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("searchList") private var rows = false
     @FocusState private var focused:Bool
+    @AppStorage("searchColumns") private var columns = 3
     @State private var query = ""
     @State private var hits:[SearchHit] = []
     @State private var selected:Book?
@@ -79,7 +80,7 @@ struct CatalogSearch:View {
         VStack(spacing:0) {
             header
             GeometryReader { proxy in
-                let layout = SearchLayout(width:proxy.size.width,list:rows,accessibility:typeSize.isAccessibilitySize)
+                let layout = SearchLayout(width:proxy.size.width,list:rows,accessibility:typeSize.isAccessibilitySize,columns:columns)
                 results(layout)
             }
         }
@@ -108,10 +109,19 @@ struct CatalogSearch:View {
                 }
                 .padding(.horizontal,13).frame(minHeight:42)
                 .background(.thinMaterial,in:Capsule())
-                Button { rows.toggle() } label: {
-                    Image(systemName:rows ? "square.grid.3x3" : "list.bullet")
+                Menu {
+                    Picker("Отображение поиска",selection:Binding(get:{rows ? 1 : columns},set:{ n in
+                        if n != 1 { columns = n }
+                        rows = n == 1
+                    })) {
+                        Text("2 столбца").tag(2)
+                        Text("3 столбца").tag(3)
+                        Text("Список").tag(1)
+                    }
+                } label: {
+                    Image(systemName:rows ? "list.bullet" : (columns == 2 ? "square.grid.2x2" : "square.grid.3x3"))
                         .font(.system(size:18,weight:.medium)).frame(width:44,height:44)
-                }.accessibilityLabel(rows ? "Показать постеры" : "Показать список")
+                }.accessibilityLabel("Отображение поиска")
             }
             .opacity(compact ? 0 : 1)
             .allowsHitTesting(!compact)
@@ -125,7 +135,7 @@ struct CatalogSearch:View {
                 HStack {
                     Button { query = ""; focused = true } label: {
                         Image(systemName:"chevron.left").font(.system(size:18,weight:.semibold))
-                            .foregroundStyle(.white).frame(width:40,height:40)
+                            .foregroundStyle(.tint).frame(width:40,height:40)
                             .background(.thinMaterial,in:Circle())
                             .overlay(Circle().strokeBorder(.white.opacity(0.13),lineWidth:0.7))
                             .frame(width:44,height:44)

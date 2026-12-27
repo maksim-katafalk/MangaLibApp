@@ -1,0 +1,225 @@
+import SwiftUI
+
+struct DownloadBatch:Codable,Identifiable {
+    let id:UUID
+    let owner:Int
+    let book:Book
+    let baseline:Mark?
+    var pending:[Edition]
+    var failed:[Edition] = []
+    var message:String?
+    var ids:Set<Int> { Set(pending.map(\.id)) }
+}
+
+@MainActor final class DownloadQueue:ObservableObject {
+    static let shared = DownloadQueue()
+    private let file = SavedChapter.root.appendingPathComponent("queue.json")
+    @Published private(set) var batches:[DownloadBatch] = []
+    private var running = false
+    private weak var service:Service?
+    init() {
+        if let data = try? Data(contentsOf:file) {
+            batches = (try? JSONDecoder().decode([DownloadBatch].self,from:data)) ?? []
+        }
+    }
+    private func persist() {
+        try? JSONEncoder().encode(batches).write(to:file,options:.atomic)
+    }
+    func waiting(_ owner:Int,_ slug:String) -> Set<Int> {
+        Set(batches.filter{$0.owner == owner && $0.book.id == slug}.flatMap{$0.pending.map(\.id)})
+    }
+    func enqueue(_ api:Service,_ book:Book,_ choices:[Edition],_ mark:Mark?) {
+        guard !Privacy.isOn else { return }
+        let owner = api.owner
+        var occupied = waiting(owner,book.id)
+        occupied.formUnion(Shelf.shared.items.filter{$0.owner == owner}.map{$0.edition.id})
+        let fresh = choices.filter{occupied.insert($0.id).inserted}
+        guard !fresh.isEmpty else { return }
+        batches.append(DownloadBatch(id:UUID(),owner:owner,book:book,baseline:mark,pending:fresh))
+        persist()
+        wake(api)
+    }
+    func retry(_ id:UUID) {
+        guard !Privacy.isOn,let index = batches.firstIndex(where:{$0.id == id}) else { return }
+        let saved = batches[index].failed
+        batches[index].failed = []
+        batches[index].pending.append(contentsOf:saved)
+        batches[index].message = nil
+        persist()
+        wake()
+    }
+    func cancel(_ id:UUID) {
+        batches.removeAll{$0.id == id}
+        persist()
+        wake()
+    }
+    func wake(_ api:Service? = nil) {
+        if let api { service = api }
+        guard !running,!Privacy.isOn,let service,!batches.isEmpty else { return }
+        running = true
+        Task {
+            defer { running = false }
+            while !Privacy.isOn {
+                let owner = service.owner
+                guard !service.hasLogin || service.user != nil,
+                      let job = batches.first(where:{$0.owner == owner && !$0.pending.isEmpty}),
+                      let e = job.pending.first else { return }
+                let shelf = Shelf.shared
+                let busy = shelf.items.filter{$0.owner == owner && $0.done.count + $0.failures.count < $0.leaves.count}
+                if busy.count >= 2 { return }
+                var failure:String?
+                if shelf.entry(owner,e) == nil {
+                    do {
+                        let pages = try await service.pages(job.book,e)
+                        guard !Privacy.isOn, owner == service.owner else { return }
+                        guard batches.contains(where:{$0.id == job.id}) else { continue }
+                        try shelf.add(owner,job.book,e,pages,mark:job.baseline)
+                    } catch {
+                        guard owner == service.owner,!Privacy.isOn else { return }
+                        if error is URLError { return }
+                        failure = error.localizedDescription
+                    }
+                }
+                guard let i = batches.firstIndex(where:{$0.id == job.id}) else { continue }
+                batches[i].pending.removeFirst()
+                if let failure {
+                    batches[i].failed.append(e)
+                    batches[i].message = failure
+                }
+                if batches[i].pending.isEmpty && batches[i].failed.isEmpty { batches.remove(at:i) }
+                persist()
+                if failure != nil { try? await Task.sleep(for:.milliseconds(750)) }
+                else { try? await Task.sleep(for:.milliseconds(200)) }
+            }
+        }
+    }
+}
+
+struct QueueStatus:View {
+    @EnvironmentObject var api:Service
+    @ObservedObject var queue = DownloadQueue.shared
+    @State private var removing:UUID?
+    @AppStorage("privateReading") var incognito = false
+    var body:some View {
+        let jobs = queue.batches.filter{$0.owner == api.owner}
+        if !jobs.isEmpty {
+            ScrollView {
+                VStack(alignment:.leading,spacing:10) {
+                    ForEach(jobs) { job in
+                        VStack(alignment:.leading,spacing:5) {
+                            Text(job.book.title).font(.headline).lineLimit(1)
+                            Text("В очереди \(job.pending.count) · Ошибок \(job.failed.count)").font(.caption).foregroundStyle(.secondary)
+                            if let text = job.message { Text(text).font(.caption).foregroundStyle(.orange).lineLimit(2) }
+                            HStack {
+                                if !job.failed.isEmpty { Button("Повторить") { queue.retry(job.id) }.disabled(incognito) }
+                                else { Button("Продолжить") { queue.wake(api) }.disabled(incognito) }
+                                Spacer()
+                                Button("Убрать из очереди",role:.destructive) { removing = job.id }
+                            }.font(.subheadline)
+                        }.padding(.horizontal)
+                    }
+                }.padding(.vertical,8)
+            }.frame(height:jobs.count == 1 && jobs.first?.message == nil ? 90 : 143).background(.thinMaterial)
+            .confirmationDialog("Убрать оставшиеся главы из очереди? Начатые и готовые загрузки сохранятся.",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),presenting:removing) { id in
+                Button("Убрать",role:.destructive) { queue.cancel(id) }
+            }
+        }
+    }
+}
+
+struct QuickDownloads:View {
+    let book:Book
+    let list:[Edition]
+    let mark:Mark?
+    let local:Spot?
+    @EnvironmentObject var api:Service
+    @Environment(\.dismiss) var dismiss
+    @ObservedObject var shelf = Shelf.shared
+    @ObservedObject var queue = DownloadQueue.shared
+    @State private var selected = Set<Int>()
+    @State private var team = ""
+    @State private var filter = ""
+    @State private var confirm:[Edition] = []
+    @State private var confirmOpen = false
+    private var translations:[String] {
+        Set(list.map(\.team).filter{!$0.hasPrefix("Перевод #")}).sorted()
+    }
+    private var current:Edition? {
+        list.first{$0.id == local?.item} ?? list.first{$0.id == mark?.item}
+    }
+    private var chapters:[Edition] {
+        if !team.isEmpty { return list.filter{$0.team == team} }
+        return Edition.preferred(list,matching:current)
+    }
+    private var occupied:Set<Int> {
+        let saved = shelf.items.filter{$0.owner == api.owner}.map{$0.edition.id}
+        return queue.waiting(api.owner,book.id).union(saved)
+    }
+    private func prepare(_ items:[Edition]) {
+        guard !items.isEmpty else { return }
+        confirm = items
+        confirmOpen = true
+    }
+    var body:some View {
+        let entries = chapters
+        let reserved = occupied
+        let available = entries.filter{!reserved.contains($0.id)}
+        let visible = filter.isEmpty ? entries : entries.filter{$0.num.hasPrefix(filter) || $0.lineTitle.localizedCaseInsensitiveContains(filter)}
+        let chosen = available.filter{selected.contains($0.id)}
+        NavigationStack {
+            List {
+                Section {
+                    if !translations.isEmpty {
+                        Picker("Перевод",selection:$team) {
+                            Text("Автоматически").tag("")
+                            ForEach(translations,id:\.self) { Text($0).tag($0) }
+                        }.onChange(of:team) { _,_ in selected.removeAll() }
+                    }
+                    Button { prepare(available) } label: { Label("Скачать все · \(available.count)",systemImage:"arrow.down.circle.fill") }.disabled(available.isEmpty)
+                    Menu {
+                        ForEach([5,10,20],id:\.self) { count in
+                            Button("Ближайшие \(count)") {
+                                let start = current?.order ?? Int.min
+                                selected = Set(available.filter{$0.order >= start}.prefix(count).map(\.id))
+                            }
+                        }
+                        Button("Выбрать видимые") { selected.formUnion(visible.map(\.id).filter{!reserved.contains($0)}) }
+                        Button("Снять выделение") { selected.removeAll() }
+                    } label: { Label("Быстрый выбор",systemImage:"checklist") }
+                } footer: {
+                    Text("В автоматическом режиме берётся один перевод каждой главы с приоритетом текущей команды. Готовые и уже добавленные главы пропускаются.")
+                }
+                Section("Главы · \(visible.count)") {
+                    ForEach(visible) { e in
+                        let taken = reserved.contains(e.id)
+                        Button {
+                            if !selected.insert(e.id).inserted { selected.remove(e.id) }
+                        } label: {
+                            HStack(spacing:12) {
+                                Image(systemName:taken ? "checkmark.circle" : selected.contains(e.id) ? "checkmark.circle.fill" : "circle")
+                                VStack(alignment:.leading,spacing:3) {
+                                    Text(e.lineTitle).lineLimit(2).foregroundStyle(.primary)
+                                    Text(e.team).font(.caption).foregroundStyle(.secondary)
+                                }.multilineTextAlignment(.leading)
+                            }
+                        }.disabled(taken)
+                    }
+                }
+            }
+            .navigationTitle("Скачать главы").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Закрыть") { dismiss() } }
+            .searchable(text:$filter,prompt:"Номер или название главы")
+            .safeAreaInset(edge:.bottom) {
+                Button { prepare(chosen) } label: {
+                    Label("Скачать выбранные · \(chosen.count)",systemImage:"arrow.down.to.line")
+                        .font(.headline).frame(maxWidth:.infinity).padding(.vertical,6)
+                }.buttonStyle(.borderedProminent).foregroundStyle(.black).disabled(chosen.isEmpty)
+                    .padding(.horizontal).padding(.vertical,8).background(.ultraThinMaterial)
+            }
+            .confirmationDialog("Глав к загрузке — \(confirm.count). Может потребоваться много места и трафика.",isPresented:$confirmOpen,titleVisibility:.visible) {
+                Button("Скачать") { queue.enqueue(api,book,confirm,mark); dismiss() }
+                Button("Отмена",role:.cancel) {}
+            }
+        }
+    }
+}

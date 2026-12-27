@@ -7,7 +7,7 @@ struct SearchLayout {
     let card:CGFloat
     let height:CGFloat
     static let ratio:CGFloat = 2.0 / 3.0
-    init(width:CGFloat, list:Bool, accessibility:Bool) {
+    init(width:CGFloat, list:Bool, accessibility:Bool, columns:Int = 3) {
         let w = max(0,width)
         if list || accessibility {
             count = 1
@@ -15,7 +15,7 @@ struct SearchLayout {
             gap = 0
         } else {
             // Three columns on phones, extra columns only as the viewport gets wider.
-            count = w < 560 ? 3 : max(4,Int(w/163))
+            count = columns == 2 ? (w < 560 ? 2 : max(3,Int(w/220))) : (w < 560 ? 3 : max(4,Int(w/163)))
             inset = min(28,w*0.055)
             gap = min(26,w*0.060)
         }
@@ -77,6 +77,8 @@ enum SearchText {
         let result = SearchText.ranked(titles.map{["rus_name":$0]},query:"  КОРОЛЬ  ")
         precondition(result.compactMap{$0["rus_name"] as? String} == ["Король","Король горы","Король моря","Мой король","Тень"])
         precondition(SearchText.rank(["name":"Ёж"],term:"еж") == 0)
+        precondition(SearchLayout(width:393,list:false,accessibility:false,columns:2).count == 2)
+        precondition(SearchLayout(width:393,list:false,accessibility:true,columns:2).count == 1)
         print("Search checks passed")
     }
 }

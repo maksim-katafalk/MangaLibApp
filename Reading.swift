@@ -7,6 +7,7 @@ struct ReadingStart:Identifiable {
 }
 
 struct TitleInfo {
+    let uploaded:Int?
     let summary:String
     let badges:String
     let authors:String
@@ -18,6 +19,7 @@ struct TitleInfo {
         return (object["content"] as? [Object] ?? []).map{self.text($0)}.joined(separator:object["type"] as? String == "doc" ? "\n" : "")
     }
     init(_ data:Object) {
+        uploaded = number((data["items_count"] as? Object)?["uploaded"])
         summary = Self.text(data["summary"])
         var parts = ["type","status"].compactMap{(data[$0] as? Object)?["label"] as? String}
         if let year = data["releaseDateString"] as? String, !year.isEmpty { parts.append(year) }
@@ -41,7 +43,13 @@ struct Contents:View {
     @State private var reading:ReadingStart?
     @State private var editing = false
     @State private var filter = ""
-    @State private var newest = false
+    @State private var newest = true
+    @State private var downloading = false
+    @State private var showingQueue = false
+    @AppStorage("chapterStyle") var chapterStyle = 0
+    @AppStorage("accent") var accent = 0
+    @ObservedObject var queue = DownloadQueue.shared
+    @State private var localOnly = false
     @State private var loading = true
     @State private var problem:String?
     @State private var version = 0
@@ -53,26 +61,37 @@ struct Contents:View {
     var key:String { "place.\(api.owner).\(book.id)" }
     var url:URL? { URL(string:"https://mangalib.org/ru/manga/"+book.id) }
     var choices:[Edition] {
-        let data = filter.isEmpty ? list : list.filter{$0.num.hasPrefix(filter) || $0.team.localizedCaseInsensitiveContains(filter)}
+        let data = filter.isEmpty ? list : list.filter{$0.num.hasPrefix(filter) || $0.team.localizedCaseInsensitiveContains(filter) || $0.lineTitle.localizedCaseInsensitiveContains(filter)}
         return newest ? Array(data.reversed()) : data
     }
     func reload() async {
         let id = api.user
         local = incognito ? nil : Spot.read(key)
         loading = true
+        localOnly = false
+        list = []
         mark = nil
         problem = nil
         do {
             let response = try await api.request("/manga/\(book.id)/chapters",auth:id != nil && !incognito)
-            let chapters = Edition.parse(response["data"] as? [Object] ?? [])
+            guard let raw = Edition.unpack(response["data"]) else { throw Problem("Неизвестный формат оглавления.") }
+            let chapters = Edition.parse(raw)
+            if chapters.isEmpty && !raw.isEmpty { throw Problem("Список получен, но формат глав изменился.") }
             var remote:Mark?
-            if id != nil && !incognito { remote = try? await api.mark(book) }
+            if id != nil && !incognito && !chapters.isEmpty { remote = try? await api.mark(book) }
             guard !Task.isCancelled, id == api.user else { return }
             mark = remote
             list = chapters
         } catch {
             if Task.isCancelled { return }
             problem = error.localizedDescription
+        }
+        if list.isEmpty {
+            let saved = shelf.items.filter{$0.owner == api.owner && $0.book.id == book.id && $0.complete}
+            if !saved.isEmpty {
+                localOnly = true
+                list = saved.map(\.edition).sorted{$0.order < $1.order}
+            }
         }
         loading = false
     }
@@ -107,7 +126,16 @@ struct Contents:View {
                 }
             }
             if let details {
-                if !details.genres.isEmpty { Text(details.genres).font(.footnote).foregroundStyle(.secondary) }
+                if !details.genres.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(spacing:6) {
+                            ForEach(details.genres.components(separatedBy:" · "),id:\.self) { name in
+                                Text(name).font(.caption).foregroundStyle(.secondary).padding(.horizontal,11).padding(.vertical,5)
+                                    .background(Color.white.opacity(0.10),in:Capsule())
+                            }
+                        }
+                    }.scrollIndicators(.hidden)
+                }
                 if !details.summary.isEmpty {
                     Button { expanded.toggle() } label: {
                         VStack(alignment:.leading,spacing:6) {
@@ -120,63 +148,153 @@ struct Contents:View {
             if let url { Link("Открыть на сайте",destination:url).font(.subheadline) }
         }
     }
+    var canWatchFirst:Bool { !loading && problem == nil && details?.uploaded == 0 }
+    var nextToRead:Edition? {
+        if let local, let e = list.first(where:{$0.id == local.item}) { return e }
+        if let mark, let e = list.first(where:{$0.id == mark.item}) { return e }
+        return list.first
+    }
     var positions:some View {
-        Section {
-            if let local, let e = list.first(where:{$0.id == local.item}) {
-                Button { start(e,local) } label: { Label("На телефоне · гл. \(e.num) · стр. \(local.page)",systemImage:"iphone") }
+        VStack(alignment:.leading,spacing:11) {
+            if let e = nextToRead {
+                Button {
+                    if let local, local.item == e.id { start(e,local) } else { start(e) }
+                } label: {
+                    Text((local == nil && mark?.item != e.id ? "Читать" : "Продолжить") + " · \(e.title)")
+                        .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                        .frame(maxWidth:.infinity,minHeight:42)
+                        .foregroundStyle(Color.black).background(Accent.color(accent),in:RoundedRectangle(cornerRadius:11))
+                }.buttonStyle(.plain)
             }
-            if let mark, mark.page > 0, let e = list.first(where:{$0.id == mark.item}) {
-                Button { start(e,Spot(e.id,mark.page)) } label: { Label("На сайте · гл. \(e.num) · стр. \(mark.page)",systemImage:"bookmark.fill") }
-            } else if let first = list.first, local == nil {
-                Button("Читать с начала") { start(first,Spot(first.id,1)) }
+            if localOnly {
+                Label("Доступны только скачанные главы",systemImage:"internaldrive").font(.footnote)
+                Button("Обновить оглавление") { version += 1 }.buttonStyle(.borderless)
+            } else if incognito {
+                Label("Приватное чтение",systemImage:"eye.slash").font(.footnote)
+            } else if api.user == nil {
+                SignIn().buttonStyle(.borderless)
+            } else if let mark,mark.page > 0,let e = list.first(where:{$0.id == mark.item}) {
+                Button { start(e,Spot(e.id,mark.page)) } label: {
+                    Label("На сайте · гл. \(e.num) · стр. \(mark.page)",systemImage:"bookmark.fill")
+                }.font(.footnote).buttonStyle(.borderless)
             }
-            if incognito { Label("Приватное чтение",systemImage:"eye.slash").font(.footnote) }
-            else if api.user == nil {
-                SignIn()
-                Text("Для синхронизации с сайтом войдите в аккаунт.").font(.footnote).foregroundStyle(.secondary)
-            } else if mark == nil && !loading {
-                Text("Нет доступной закладки. Чтобы начать синхронизацию, выберите папку через значок закладки в читалке.").font(.footnote).foregroundStyle(.secondary)
+            if !incognito && !localOnly {
+                HStack {
+                    Button { downloading = true } label: {
+                        Label("Скачать главы",systemImage:"arrow.down.circle")
+                    }
+                    Spacer()
+                    let count = queue.waiting(api.owner,book.id).count
+                    if count > 0 { Button("В очереди · \(count)") { showingQueue = true } }
+                    else { Button("Загрузки") { showingQueue = true } }
+                }.buttonStyle(.borderless).font(.subheadline)
             }
+        }
+    }
+    var emptyState:some View {
+        VStack(alignment:.leading,spacing:12) {
+            if canWatchFirst {
+                Text("Глав пока нет").font(.headline)
+                Text("На MangaLib ещё нет опубликованных глав для этого тайтла.").font(.subheadline).foregroundStyle(.secondary)
+                if !incognito {
+                    Button {
+                        Task { denied = !(await following.toggle(book,api.owner,[])) }
+                    } label: {
+                        Label(following.contains(book,api.owner) ? "Отменить подписку" : "Сообщить о первой главе",systemImage:following.contains(book,api.owner) ? "bell.fill" : "bell")
+                    }.buttonStyle(.borderless)
+                }
+            } else {
+                Text(problem == nil ? "Оглавление пусто" : "Не удалось открыть оглавление").font(.headline)
+                if let count = details?.uploaded,count > 0 {
+                    Text("В карточке на сайте указано глав — \(count). Для текущего профиля список не получен.").font(.footnote).foregroundStyle(.secondary)
+                }
+                if api.user == nil && !incognito { SignIn().buttonStyle(.borderless) }
+                if let url { Link("Проверить на MangaLib",destination:url).buttonStyle(.borderless) }
+            }
+            Button("Обновить") { version += 1 }.buttonStyle(.borderless)
+        }.padding(.vertical,5)
+    }
+    var listHeader:some View {
+        HStack {
+            Text("Главы · \(Set(list.map(\.order)).count)").font(.headline).foregroundStyle(.primary)
+            Spacer()
+            Menu {
+                Picker("Сортировка",selection:$newest) {
+                    Text("Сначала новые").tag(true)
+                    Text("Сначала первые").tag(false)
+                }
+                Picker("Оформление",selection:$chapterStyle) {
+                    ForEach(0..<ChapterPreview.names.count,id:\.self) { i in Text(ChapterPreview.names[i]).tag(i) }
+                }
+            } label: {
+                Image(systemName:"line.3.horizontal.decrease").font(.title2).frame(width:42,height:40)
+            }.accessibilityLabel("Порядок и оформление глав")
+        }.textCase(nil)
+    }
+    @ViewBuilder func downloadState(_ e:Edition) -> some View {
+        if let job = shelf.entry(api.owner,e) {
+            if job.complete { Image(systemName:"checkmark.circle.fill").foregroundStyle(.tint).accessibilityLabel("Загружено") }
+            else if !job.failures.isEmpty { Button("Повторить") { shelf.retry(job) }.font(.caption).buttonStyle(.borderless).disabled(incognito) }
+            else { Text("\(job.done.count)/\(job.leaves.count)").font(.caption) }
+        } else if fetching.contains(e.id) { ProgressView() }
+        else if queue.waiting(api.owner,book.id).contains(e.id) { Image(systemName:"clock").foregroundStyle(.secondary) }
+        else if !incognito && chapterStyle != 0 {
+            Button { download(e) } label: { Image(systemName:"arrow.down.circle").font(.title3).frame(width:36,height:44) }
+                .buttonStyle(.borderless).accessibilityLabel("Скачать главу \(e.num)")
         }
     }
     func row(_ e:Edition) -> some View {
-        HStack(spacing:16) {
+        let compact = chapterStyle == 0
+        let card = chapterStyle == 2
+        let last = local?.item == e.id || mark?.item == e.id
+        let visited = !incognito && Spot.read(key+".\(e.id)") != nil
+        let color = last ? Accent.color(accent) : (visited ? Color.secondary : Color.primary)
+        return HStack(spacing:10) {
             Button { start(e) } label: {
-                HStack {
-                    VStack(alignment:.leading,spacing:4) {
-                        Text(e.title).foregroundStyle(.white)
-                        Text(e.team).font(.footnote).foregroundStyle(.secondary)
+                HStack(spacing:11) {
+                    if card {
+                        Text(e.num).font(.headline.monospacedDigit()).foregroundStyle(.tint)
+                            .minimumScaleFactor(0.5).lineLimit(1).frame(width:46,height:50)
+                            .background(Accent.color(accent).opacity(0.12),in:RoundedRectangle(cornerRadius:10))
                     }
-                    Spacer()
-                    if mark?.item == e.id { Image(systemName:"bookmark.fill") }
-                }.frame(minHeight:44).contentShape(Rectangle())
-            }.buttonStyle(.borderless)
-            if let job = shelf.entry(api.owner,e) {
-                if job.complete { Image(systemName:"checkmark.circle.fill").foregroundStyle(.tint).accessibilityLabel("Загружено") }
-                else if !job.failures.isEmpty { Button("Повторить") { shelf.retry(job) }.font(.caption).buttonStyle(.borderless).disabled(incognito) }
-                else { Text("\(job.done.count)/\(job.leaves.count)").font(.caption) }
-            } else if fetching.contains(e.id) { ProgressView() }
-            else if !incognito {
-                Button { download(e) } label: { Image(systemName:"arrow.down.circle").font(.title3).frame(width:38,height:44) }
-                    .buttonStyle(.borderless).accessibilityLabel("Скачать главу \(e.num)")
+                    VStack(alignment:.leading,spacing:compact ? 3 : 6) {
+                        Text(e.lineTitle).font(compact ? .subheadline : .headline)
+                            .foregroundStyle(color).lineLimit(compact ? 1 : 2)
+                        Text(e.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength:0)
+                    if last { Image(systemName:"bookmark.fill").font(.caption).foregroundStyle(.tint) }
+                }.frame(minHeight:compact ? 44 : 52).contentShape(Rectangle()).multilineTextAlignment(.leading)
+            }.buttonStyle(.plain)
+            downloadState(e)
+        }.padding(card ? 11 : 0)
+        .background(card ? Color(white:0.11) : Color.clear,in:RoundedRectangle(cornerRadius:14))
+        .listRowInsets(EdgeInsets(top:compact ? 2 : 5,leading:18,bottom:compact ? 2 : 5,trailing:18))
+        .listRowSeparator(card ? .hidden : .visible)
+        .swipeActions(edge:.trailing,allowsFullSwipe:false) {
+            if !incognito && shelf.entry(api.owner,e) == nil && !queue.waiting(api.owner,book.id).contains(e.id) {
+                Button("Скачать",systemImage:"arrow.down.circle") { download(e) }.tint(.indigo)
             }
         }
     }
+
     var body:some View {
         NavigationStack {
             List {
-                if filter.isEmpty { info; positions }
-                if let msg = problem ?? api.issue { Text(msg).foregroundStyle(.orange) }
+                if filter.isEmpty {
+                    info
+                    if !list.isEmpty { positions.listRowSeparator(.hidden) }
+                }
+                if let message = problem ?? api.issue { Text(message).foregroundStyle(.orange) }
                 if loading { ProgressView() }
-                else if list.isEmpty { Button("Главы недоступны. Повторить") { version += 1 } }
+                else if list.isEmpty { emptyState }
                 else {
                     Section {
+                        if choices.isEmpty { Text("Нет глав по этому запросу").foregroundStyle(.secondary) }
                         ForEach(choices) { e in row(e) }
-                    } header: {
-                        Button(newest ? "Сначала новые ↓" : "Сначала первые ↑") { newest.toggle() }
-                    }
+                    } header: { listHeader }
                 }
-            }.scrollContentBackground(.hidden).background(Color.black)
+            }.listStyle(.plain).scrollContentBackground(.hidden).background(Color.black)
             .searchable(text:$filter,prompt:"Номер главы или команда")
             .navigationTitle("О тайтле").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -186,11 +304,13 @@ struct Contents:View {
                         Button {
                             Task { denied = !(await following.toggle(book,api.owner,list)) }
                         } label: { Image(systemName:following.contains(book,api.owner) ? "bell.fill" : "bell") }
-                        .disabled(list.isEmpty).accessibilityLabel("Следить за главами")
+                        .disabled(loading || localOnly || (list.isEmpty && !canWatchFirst)).accessibilityLabel("Следить за главами")
                     }
                     if let url { ShareLink(item:url,subject:Text(book.title)) }
                     Menu {
                         Button("Обновить") { version += 1 }
+                        if !incognito && !list.isEmpty && !localOnly { Button("Скачать главы") { downloading = true } }
+                        Button("Загрузки") { showingQueue = true }
                         if !incognito, (mark?.page ?? 0) > 0 { Button("Изменить закладку") { editing = true } }
                     } label: { Image(systemName:"ellipsis.circle") }
                 }
@@ -204,7 +324,7 @@ struct Contents:View {
             }
         }
         .task(id:version) {
-            let fields = ["summary","authors","genres","rate","releaseDate"]
+            let fields = ["summary","authors","genres","rate","releaseDate","chap_count"]
             if let response = try? await api.request("/manga/\(book.id)",auth:false,fields:fields),
                let data = response["data"] as? Object { details = TitleInfo(data) }
         }
@@ -212,9 +332,13 @@ struct Contents:View {
             Button("Настройки") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) }
             Button("Закрыть",role:.cancel) {}
         }
+        .sheet(isPresented:$downloading) { QuickDownloads(book:book,list:list,mark:mark,local:local) }
+        .sheet(isPresented:$showingQueue) {
+            NavigationStack { OfflineView().toolbar { Button("Готово") { showingQueue = false } } }
+        }
         .sheet(isPresented:$editing,onDismiss:{version += 1}) { Editor(book:book) }
         .fullScreenCover(item:$reading,onDismiss:{local = incognito ? nil : Spot.read(key)}) { start in
-            Reader(book:book,list:list,key:key,mark:$mark,start:start)
+            Reader(book:book,list:list,key:key,mark:$mark,start:start,offline:localOnly)
         }
     }
 }
@@ -234,6 +358,7 @@ struct Reader:View {
     @AppStorage("noAdvance") private var noAdvance = false
     @AppStorage("hideCredits") private var filter = false
     @StateObject private var writer = ProgressWriter()
+    @StateObject private var meter = ReadingMeter()
     @State private var edition:Edition?
     @State private var leaves:[Leaf] = []
     @State private var spot = Spot(0,1)
@@ -246,6 +371,8 @@ struct Reader:View {
     @State private var draft:Double?
     @State private var hidden = Set<Int>()
     @State private var revealing = false
+    @State private var checkingFirst = false
+    @State private var scanned = Set<Int>()
     @State private var loading = false
     @State private var adding = false
     @State private var problem:String?
@@ -264,13 +391,16 @@ struct Reader:View {
     func change(_ place:Spot,_ loaded:Bool) {
         guard alive, edition?.id == place.item, let e = edition else { return }
         ready = loaded
+        if !loaded { meter.stop() }
         spot = place
         guard loaded, !incognito, owner == api.owner else { return }
+        if phase == .active { meter.observe(owner,book.id,place) }
         let moved = lastRead?.page != place.page
         lastRead = place
         guard moved else { return }
         place.write(key)
         Visit(book:book,edition:e,page:place.page,date:Date()).record(owner)
+        guard e.inferred != true else { return }
         if offline { OfflineSync.shared.record(owner,book,e,place,offlineBaseline,leaves.count) }
         else {
             OfflineSync.shared.forget(owner,book.id)
@@ -279,11 +409,14 @@ struct Reader:View {
     }
     func open(_ choice:Edition,_ from:Spot? = nil) {
         guard !loading, !adding else { return }
+        meter.stop()
         persist()
         lastRead = nil
         edition = choice
         leaves = []
         hidden = []
+        scanned = []
+        checkingFirst = false
         revealing = false
         ready = false
         draft = nil
@@ -300,6 +433,8 @@ struct Reader:View {
                 try Task.checkCancellation()
                 guard owner == api.owner else { throw Problem("Профиль изменился. Откройте главу заново.") }
                 spot = position
+                let first = PageRules.index(pages,at:position.page)
+                checkingFirst = filter && pages.count > 1 && (first < 3 || first >= pages.count-3)
                 leaves = pages
             } catch { problem = error.localizedDescription }
         }
@@ -324,13 +459,13 @@ struct Reader:View {
     var body:some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let e = edition, !leaves.isEmpty {
+            if let e = edition, !leaves.isEmpty, !checkingFirst {
                 PageCanvas(leaves:visible,mode:mode,start:spot,jump:jump,changed:change,tap:{bars.toggle()},next:{
                     if !noAdvance, edition?.id == e.id, requestTarget == nil, let next = e.neighbor(1,in:list) { navigate(next) }
                 })
                 .id("\(e.id)-\(mode)").ignoresSafeArea()
             }
-            if loading { ProgressView().padding(20).background(.regularMaterial,in:Capsule()) }
+            if loading || checkingFirst { ProgressView().padding(20).background(.regularMaterial,in:Capsule()) }
             if leaves.isEmpty && !loading, let e = edition {
                 VStack(spacing:18) {
                     Text(problem ?? "Нет страниц").multilineTextAlignment(.center)
@@ -347,12 +482,37 @@ struct Reader:View {
             }
         }
         .task(id:"\(leaves.first?.id ?? 0).\(filter)") {
-            guard filter, !leaves.isEmpty else { hidden = []; return }
-            let candidates = await PageBytes.credits(in:leaves)
-            if !Task.isCancelled { hidden = candidates }
+            guard filter, leaves.count > 1 else {
+                hidden = []; scanned = []; checkingFirst = false; return
+            }
+            let pages = leaves
+            let current = PageRules.index(pages,at:spot.page)
+            let edges = pages.indices.filter { $0 < 3 || $0 >= pages.count - 3 }
+            let sequence = (edges.contains(current) ? [current] : []) + edges.filter{$0 != current}
+            for i in sequence {
+                guard !Task.isCancelled else { return }
+                let leaf = pages[i]
+                if scanned.contains(leaf.page) { continue }
+                let match = await PageBytes.credit(leaf)
+                guard !Task.isCancelled, pages.first?.id == leaves.first?.id, filter else { return }
+                scanned.insert(leaf.page)
+                if match && hidden.count < pages.count-1 { hidden.insert(leaf.page) }
+                if checkingFirst { checkingFirst = false }
+            }
+            checkingFirst = false
         }
-        .onChange(of:phase) { _,state in if state != .active { persist() } }
+        .task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for:.seconds(12)) } catch { break }
+                if !incognito && phase == .active { meter.tick() }
+            }
+        }
+        .onChange(of:phase) { _,state in
+            if state != .active { meter.stop(); persist() }
+            else if ready && !incognito && owner == api.owner { meter.observe(owner,book.id,spot) }
+        }
         .onDisappear {
+            meter.stop()
             alive = false
             fetch?.cancel()
             persist()
@@ -383,9 +543,17 @@ struct Reader:View {
                 }
                 Toggle("Переход к следующей главе",isOn:Binding(get:{!noAdvance},set:{noAdvance = !$0}))
                 Toggle("Скрывать рекламу · бета",isOn:$filter)
+                if filter && leaves.count > 1 {
+                    if hidden.contains(spot.page) {
+                        Button("Оставить эту страницу") { hidden.remove(spot.page) }
+                    } else if hidden.count < leaves.count-1 {
+                        Button("Скрыть эту страницу") { hidden.insert(spot.page); revealing = false }
+                    }
+                }
                 if filter && !hidden.isEmpty { Toggle("Показать скрытые (\(hidden.count))",isOn:$revealing) }
             } label: { Image(systemName:"slider.horizontal.3") }
             if incognito { Image(systemName:"eye.slash.fill") }
+            else if edition?.inferred == true { Image(systemName:"iphone").accessibilityLabel("Позиция только на устройстве") }
             else if offline { Image(systemName:"arrow.down.circle.fill") }
             else if writer.working || adding { ProgressView() }
             else if let e = edition, let old = mark {

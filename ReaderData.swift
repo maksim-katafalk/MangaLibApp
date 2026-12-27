@@ -11,25 +11,67 @@ struct Edition: Identifiable, Codable {
     let num: String
     let branch: Int?
     let team: String
+    var caption:String? = nil
+    var published:String? = nil
+    var inferred:Bool? = nil
+    var lineTitle:String {
+        guard let caption, !caption.isEmpty else { return title }
+        return title + " — " + caption
+    }
+    var subtitle:String {
+        guard let published else { return team }
+        let pieces = published.prefix(10).split(separator:"-")
+        if pieces.count != 3 { return team }
+        return pieces.reversed().joined(separator:".") + " · " + team
+    }
     var title: String { "Том \(volume) · Глава \(num)" }
     var query: [String:String] {
         var result = ["number":num,"volume":volume]
         if let branch { result["branch_id"] = String(branch) }
         return result
     }
+    static func unpack(_ data:Any?) -> [[String:Any]]? {
+        if let rows = data as? [[String:Any]] { return rows }
+        if let block = data as? [String:Any] {
+            for key in ["chapters","items","data"] {
+                if let rows = block[key] as? [[String:Any]] { return rows }
+            }
+        }
+        return nil
+    }
     static func parse(_ rows:[[String:Any]]) -> [Edition] {
+        func string(_ v:Any?) -> String? {
+            let text = (v as? String ?? (v as? NSNumber)?.stringValue ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }
         var list = [Edition]()
         var seen = Set<Int>()
-        for row in rows {
-            guard let order = number(row["item_number"]), let volume = row["volume"],
-                  let n = row["number"], let branches = row["branches"] as? [[String:Any]] else { continue }
+        for (index,row) in rows.enumerated() {
+            guard let num = string(row["number"]) ?? string(row["number_secondary"]) else { continue }
+            let order = number(row["item_number"])
+            let volume = string(row["volume"]) ?? "1"
+            let variants = unpack(row["branches"]) ?? []
+            let branches = variants.isEmpty ? [row] : variants
             for b in branches {
-                guard let id = number(b["id"]), seen.insert(id).inserted else { continue }
-                let team = (b["teams"] as? [[String:Any]] ?? []).compactMap{$0["name"] as? String}.joined(separator:" · ")
-                list.append(Edition(id:id,order:order,volume:"\(volume)",num:"\(n)",branch:number(b["branch_id"]),team:team.isEmpty ? "Перевод #\(id)" : team))
+                guard let id = number(b["id"]) ?? number(b["chapter_id"]), id > 0,seen.insert(id).inserted else { continue }
+                let teams = (b["teams"] ?? row["teams"]) as? [[String:Any]] ?? []
+                let team = teams.compactMap{string($0["name"])}.joined(separator:" · ")
+                let name = string(b["name"]) ?? string(row["name"])
+                let published = string(b["created_at"]) ?? string(row["created_at"])
+                list.append(Edition(id:id,order:order ?? number(row["index"]) ?? index+1,
+                    volume:volume,num:num,branch:number(b["branch_id"]) ?? number(row["branch_id"]),
+                    team:team.isEmpty ? "Перевод #\(id)" : team,caption:name,published:published,inferred:order == nil))
             }
         }
         return list.sorted{$0.order < $1.order}
+    }
+    static func preferred(_ list:[Edition], matching match:Edition? = nil) -> [Edition] {
+        var selected:[Int:Edition] = [:]
+        for e in list {
+            if selected[e.order] == nil || (match != nil && (match?.id == e.id ||
+              (match?.branch != nil ? match?.branch == e.branch : match?.team == e.team))) { selected[e.order] = e }
+        }
+        return selected.values.sorted{$0.order < $1.order}
     }
     func neighbor(_ delta:Int, in list:[Edition]) -> Edition? {
         let next = delta > 0 ? list.first(where:{$0.order > order}) : list.last(where:{$0.order < order})
@@ -133,6 +175,17 @@ struct Spot: Codable {
         precondition(stats.periods["last_7_days"]?.values.reduce(0,+) == 4)
         precondition(stats.periods["last_7_days"]?.time == "15 мин")
         precondition(ReadingStats([:]).periods.isEmpty)
+        let flat = Edition.parse([["id":44,"volume":2,"number":"4.5","index":8,"name":"Выбор","created_at":"2026-01-03T11:00:00Z"]])
+        precondition(flat.count == 1 && flat[0].inferred == true && flat[0].subtitle.hasPrefix("03.01.2026"))
+        precondition(Edition.preferred(v,matching:v[1]).map(\.id) == [124,125,127])
+        precondition(Edition.unpack(["items":[["id":1]]])?.count == 1 && Edition.unpack([])?.isEmpty == true)
+        precondition(PageRules.suspicious("КЛИН & ТАЙП: А ПЕРЕВОД: Б БЕТА: В НАМ НУЖНЫ: КЛИНЕРЫ (ОБУЧАЕМ) ТАЙПЕРЫ ПО ПОВОДУ ВСТУПЛЕНИЯ ПИСАТЬ ВК: VK.COM/GROUP DISCORD: TINY.CC/GROUP"))
+        precondition(PageRules.suspicious("HAМ HУЖHЫ KЛИHEPЫ TAЙПEPЫ OБУЧAEM"))
+        precondition(PageRules.suspicious("КЛИН & ТАЙП ПЕРЕВОД БЕТА"))
+        precondition(PageRules.suspicious("По поводу вступления писать VK . COM / team"))
+        precondition(!PageRules.suspicious("Учитель, нам нужны новые книги. Перевод пока не готов."))
+        precondition(!PageRules.suspicious("Редактор перевода пришел в клинику."))
+        precondition(!PageRules.suspicious("Выбери класс бета-тестера."))
         print("Reader checks passed")
     }
 }
@@ -145,15 +198,24 @@ enum Privacy {
 
 enum PageRules {
     static func suspicious(_ text:String) -> Bool {
-        let t = text.lowercased().replacingOccurrences(of:" ",with:"")
-        let links = ["t.me/", "vk.com/", "boosty.to/", "discord.gg/", "patreon.com/", "telegram.me/", "vk.ru/"]
-        let calls = ["подписывай", "подпишись", "подпишитесь", "вступай", "поддержать", "раньшевсех", "нашканал", "нашагруппа", "наборвкоманду", "нашдискорд", "промокод"]
-        let credits = ["переводчик", "перевод:", "тайпсет", "клинер", "редактор:", "переводкоманды", "сканлейт", "клин:", "тайп:", "переведено"]
-        let linkCount = links.filter { t.contains($0) }.count
-        let creditCount = credits.filter { t.contains($0) }.count
-        let call = calls.contains { t.contains($0) }
-        return linkCount > 1 || (linkCount > 0 && (call || creditCount > 0)) ||
-            (call && (creditCount > 0 || t.contains("телеграм") || t.contains("бусти"))) || creditCount >= 3
+        let compact = text.lowercased().filter { $0.isLetter || $0.isNumber }
+        // Mixed Cyrillic and Latin are common in lettering and OCR, especially on black backgrounds.
+        let lookalikes:[Character:Character] = ["a":"а","b":"в","c":"с","e":"е","h":"н","k":"к","m":"м","o":"о","p":"р","t":"т","x":"х","y":"у","0":"о","3":"з","й":"и","ё":"е"]
+        func fold(_ value:String) -> String { String(value.map { lookalikes[$0] ?? $0 }) }
+        let t = fold(compact)
+        func any(_ signals:[String]) -> Bool { signals.contains { t.contains(fold($0)) } }
+        let links = ["vkcom","vkru","boostyto","discordgg","discordcom","patreoncom","telegramme","tinycc"]
+        let normalized = text.lowercased().filter{!$0.isWhitespace}
+        let link = any(links) || normalized.contains("t.me/") || normalized.contains("tme/")
+        let social = any(["дискорд","discord","телеграм","telegram","бусти","boosty","вконтакте"])
+        let invite = any(["намнужны","ищемвкоманду","наборвкоманду","набираемвкоманду","вступленияписать","вступитьвкоманду","поповодувступления","обучаем","требуются"])
+        let call = any(["подписывай","подпишись","подпишитесь","вступай","поддержать","раньшевсех","нашканал","нашагруппа","нашдискорд","промокод","поддержитенас","продолжениена"])
+        let groups = [["клин","cleaner","клинеры","стираютбуквы","стиратьбуквы"],["тайп","typeset","вставлятьбуквы"],["перевод","сканлейт","translation","перевел"],["редактор","редактура","вычитка","корректор"],["бетаридер","бета","пруфрид","proofreader"]]
+        let roles = groups.filter(any).count
+        let formatted = any(["клинтайп","клинитайп","переводкоманды","надглавоиработали","работалинадглавои"]) || ["перевод:","тайп:","редактор:","клин:","бета:"].contains{normalized.contains($0)}
+        return (invite && (roles >= 2 || (roles >= 1 && (link || social)))) ||
+            (link && (call || roles > 0 || invite || social && any(["vkcom","tinycc"]))) ||
+            (call && (social || roles > 0)) || (formatted && roles >= 3)
     }
     static func next(mode:Int,x:Double,y:Double,endX:Double,endY:Double) -> Bool {
         switch mode {
