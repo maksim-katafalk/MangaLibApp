@@ -14,6 +14,7 @@ struct ContrastToggle:ToggleStyle {
                 Capsule()
                     .fill(configuration.isOn ? color : Color(white:0.34))
                     .frame(width:56,height:28)
+                    .overlay(Capsule().strokeBorder(.primary.opacity(0.18),lineWidth:1))
                     .overlay(alignment:configuration.isOn ? .trailing : .leading) {
                         Capsule().fill(configuration.isOn && white ? Color.black : Color.white)
                             .frame(width:32,height:24).padding(2)
@@ -25,7 +26,7 @@ struct ContrastToggle:ToggleStyle {
                         }
                     }
                     .animation(.easeInOut(duration:0.16),value:configuration.isOn)
-            }.frame(minHeight:33).contentShape(Rectangle()).opacity(enabled ? 1 : 0.46)
+            }.frame(minHeight:36).contentShape(Rectangle()).opacity(enabled ? 1 : 0.46)
         }.buttonStyle(.plain)
         .accessibilityRepresentation {
             Toggle(isOn:configuration.$isOn) { configuration.label }.toggleStyle(.switch)
@@ -36,7 +37,7 @@ struct ContrastToggle:ToggleStyle {
 struct LayoutOptions:View {
     @AppStorage("searchList") var rows = false
     @AppStorage("searchColumns") var columns = 3
-    @AppStorage("accent") var accent = 0
+    @AppStorage("accent") var accent = Accent.standard
     @AppStorage("chapterStyle") var style = 0
     var chapters:Bool = false
     var color:Color { Accent.color(accent) }
@@ -82,7 +83,7 @@ struct LayoutOptions:View {
                 }
             }
         }.navigationTitle(chapters ? "Список глав" : "Отображение поиска")
-        .navigationBarTitleDisplayMode(.inline).scrollContentBackground(.hidden).background(Color.black)
+        .navigationBarTitleDisplayMode(.inline).scrollContentBackground(.hidden).background(Color(uiColor:.systemBackground))
     }
     func mini(_ count:Int) -> some View {
         VStack(spacing:2) {
@@ -124,5 +125,70 @@ struct ChapterPreview:View {
                 if n == 12 && index != 2 { Divider() }
             }
         }.foregroundStyle(Color.primary).multilineTextAlignment(.leading)
+    }
+}
+
+struct ReadingLayoutOptions:View {
+    @AppStorage("reader.mode") private var mode = 0
+    @AppStorage("noAdvance") private var noAdvance = false
+    @AppStorage("accent") private var accent = Accent.standard
+    @Environment(\.dynamicTypeSize) private var size
+    static let names = ["Лента","Слева направо","Справа налево"]
+    static func name(_ i:Int) -> String { names.indices.contains(i) ? names[i] : names[0] }
+    private var color:Color { Accent.color(accent) }
+    private var caption:String {
+        switch mode {
+        case 1:return "Листайте влево, чтобы открыть следующую страницу."
+        case 2:return "Листайте вправо, как в японской манге."
+        default:return "Страницы идут друг за другом по вертикали. Листайте вверх, чтобы читать дальше."
+        }
+    }
+    private func phone(_ index:Int) -> some View {
+        VStack(spacing:4) {
+            if index == 0 {
+                RoundedRectangle(cornerRadius:2).frame(height:13).opacity(0.35)
+                Image(systemName:"arrow.down").font(.title3.bold())
+                RoundedRectangle(cornerRadius:2).frame(height:17)
+            } else {
+                RoundedRectangle(cornerRadius:2).frame(height:15).opacity(0.45)
+                Image(systemName:index == 1 ? "arrow.right" : "arrow.left").font(.title3.bold())
+                HStack(spacing:2) {
+                    Rectangle().opacity(index == 1 ? 1 : 0.4)
+                    Rectangle().opacity(index == 2 ? 1 : 0.4)
+                }.frame(height:15).clipShape(RoundedRectangle(cornerRadius:2))
+            }
+        }.padding(.horizontal,5).frame(width:40,height:80)
+            .overlay(RoundedRectangle(cornerRadius:9,style:.continuous).stroke(lineWidth:2))
+            .accessibilityHidden(true)
+    }
+    private func choice(_ i:Int) -> some View {
+        let stack = size.isAccessibilitySize ? AnyLayout(HStackLayout(spacing:16)) : AnyLayout(VStackLayout(spacing:10))
+        return Button { mode = i } label: {
+            stack {
+                phone(i)
+                Text(Self.name(i)).font(.subheadline.weight(.medium))
+                    .multilineTextAlignment(.center).lineLimit(2,reservesSpace:true).minimumScaleFactor(0.75)
+                if size.isAccessibilitySize { Spacer(minLength:0) }
+                Image(systemName:mode == i ? "checkmark.circle.fill" : "circle").font(.title3)
+            }
+            .foregroundStyle(mode == i ? color : Color.secondary)
+            .frame(maxWidth:.infinity).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(Self.name(i)).accessibilityAddTraits(mode == i ? .isSelected : [])
+    }
+    var body:some View {
+        List {
+            Section {
+                let stack = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing:20)) : AnyLayout(HStackLayout(alignment:.top,spacing:6))
+                stack { ForEach(0..<3,id:\.self) { i in choice(i) } }.padding(.vertical,10)
+            } header: { Text("Направление чтения") } footer: { Text(caption) }
+            Section {
+                Toggle("Переход к следующей главе",isOn:Binding(get:{!noAdvance},set:{noAdvance = !$0}))
+            } footer: {
+                Text("После последней страницы пролистайте ещё раз, чтобы открыть следующую главу. Кнопки перехода доступны в любом режиме.")
+            }
+        }
+        .toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
+        .navigationTitle("Режим чтения").navigationBarTitleDisplayMode(.inline)
+        .scrollContentBackground(.hidden).background(Color(uiColor:.systemBackground))
     }
 }

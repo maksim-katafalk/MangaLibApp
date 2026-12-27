@@ -53,6 +53,9 @@ import ImageIO
                 let out = CGImageDestinationCreateWithURL(url as CFURL,"public.png" as CFString,1,nil)!
                 CGImageDestinationAddImage(out,ctx.makeImage()!,nil)
                 precondition(CGImageDestinationFinalize(out))
+                if size == 180 {
+                    try Data(contentsOf:url).write(to:root.appendingPathComponent("Preview-"+palette.name+".png"))
+                }
             }
         }
         let file = root.appendingPathComponent("Info.plist")
@@ -79,14 +82,23 @@ struct IconPicker:View {
     @State private var changing = false
     @State private var error = false
     @Environment(\.scenePhase) private var phase
+    private func preview(_ key:String) -> Image {
+        for name in ["Preview-"+key,key+"60@3x",key+"60@2x"] {
+            if let path = Bundle.main.path(forResource:name,ofType:"png"),let icon = UIImage(contentsOfFile:path) {
+                return Image(uiImage:icon).renderingMode(.original)
+            }
+        }
+        return Image(systemName:"app.fill")
+    }
     func change(_ key:String) {
         guard key != active,!changing else { return }
-        guard UIApplication.shared.supportsAlternateIcons else { error = true; return }
+        guard UIApplication.shared.supportsAlternateIcons else { EventLog.shared.write(.app,"Замена иконки недоступна",failed:true); error = true; return }
         changing = true
         UIApplication.shared.setAlternateIconName(key == "Icon" ? nil : key) { problem in
             DispatchQueue.main.async {
                 changing = false
                 error = problem != nil
+                if let problem { EventLog.shared.write(.app,"Ошибка смены иконки",error:problem) }
                 active = UIApplication.shared.alternateIconName ?? "Icon"
             }
         }
@@ -97,16 +109,16 @@ struct IconPicker:View {
                 let entry = palettes[i]
                 Button { change(entry.name) } label: {
                     HStack(spacing:16) {
-                        Image(entry.name+"60").resizable().frame(width:58,height:58)
+                        preview(entry.name).resizable().frame(width:58,height:58)
                             .clipShape(RoundedRectangle(cornerRadius:13,style:.continuous))
-                            .overlay(RoundedRectangle(cornerRadius:13).stroke(.white.opacity(0.13)))
+                            .overlay(RoundedRectangle(cornerRadius:13).stroke(Color.primary.opacity(0.15)))
                         Text(entry.label).foregroundStyle(Color.primary)
                         Spacer()
                         if entry.name == active { Image(systemName:"checkmark.circle.fill").font(.title2).foregroundStyle(.tint) }
                     }.frame(minHeight:68).contentShape(Rectangle())
                 }.disabled(changing).accessibilityAddTraits(active == entry.name ? .isSelected : [])
             }
-        }.navigationTitle("Иконка приложения").navigationBarTitleDisplayMode(.inline)
+        }.scrollContentBackground(.hidden).background(Color(uiColor:.systemBackground)).navigationTitle("Иконка приложения").navigationBarTitleDisplayMode(.inline)
         .onChange(of:phase) { _,state in if state == .active { active = UIApplication.shared.alternateIconName ?? "Icon" } }
         .alert("Не удалось сменить иконку",isPresented:$error) { Button("Закрыть") {} } message: { Text("Проверьте, сохранил ли установщик дополнительные иконки при подписи.") }
     }

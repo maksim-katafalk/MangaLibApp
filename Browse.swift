@@ -2,18 +2,37 @@ import SwiftUI
 import Network
 
 enum Accent {
+    static let standard = 3
     static let colors:[Color] = [.white,.mint,.cyan,.orange,.pink,.purple,.green,.yellow]
     static let names = ["Белый","Мятный","Голубой","Оранжевый","Розовый","Фиолетовый","Зелёный","Жёлтый"]
-    static func color(_ i:Int) -> Color { colors.indices.contains(i) ? colors[i] : .white }
+    static func fill(_ i:Int) -> Color { colors.indices.contains(i) ? colors[i] : colors[standard] }
+    static func color(_ index:Int) -> Color {
+        let i = colors.indices.contains(index) ? index : standard
+        // Preserve the actual swatches and adapt foreground contrast to the surface.
+        if i == 0 { return Color(uiColor:.label) }
+        let base = UIColor(colors[i])
+        return Color(uiColor:UIColor { traits in
+            let original = base.resolvedColor(with:traits)
+            guard traits.userInterfaceStyle == .light else { return original }
+            var h:CGFloat = 0, s:CGFloat = 0, b:CGFloat = 0, a:CGFloat = 0
+            guard original.getHue(&h,saturation:&s,brightness:&b,alpha:&a) else { return original }
+            let brightness:[CGFloat] = [1,0.46,0.58,0.71,0.79,0.72,0.47,0.53]
+            return UIColor(hue:h,saturation:max(0.85,s),brightness:min(b,brightness[i]),alpha:a)
+        })
+    }
 }
 
 @main struct MangaLibApp:App {
     @UIApplicationDelegateAdaptor(LifeCycle.self) private var lifecycle
     @StateObject private var service = Service()
-    @AppStorage("accent") private var accent = 0
+    @AppStorage("accent") private var accent = Accent.standard
+    @AppStorage("theme") private var theme = 2
+    private var scheme:ColorScheme? {
+        switch theme { case 1:return .light; case 2:return .dark; default:return nil }
+    }
     var body:some Scene {
         WindowGroup {
-            Home().environmentObject(service).preferredColorScheme(.dark).tint(Accent.color(accent))
+            Home().environmentObject(service).preferredColorScheme(scheme).tint(Accent.color(accent))
         }
     }
 }
@@ -51,6 +70,7 @@ struct Home:View {
         .onAppear {
             guard !started else { return }
             started = true
+            EventLog.shared.write(.app,"Запуск приложения")
             if api.hasLogin {
                 api.perform {
                     do { try await api.restore() }
@@ -72,6 +92,9 @@ struct Home:View {
             if state == .active { refresh() }
             if state == .background { LifeCycle.plan() }
         }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
+            IslandController.shared.foreground()
+        }
         .onChange(of:api.user) { _,_ in DownloadQueue.shared.wake(api) }
         .onChange(of:incognito) { _,_ in
             DownloadQueue.shared.wake(api)
@@ -89,8 +112,9 @@ struct Home:View {
         .sheet(isPresented:$showDownloads) {
             NavigationStack { OfflineView().toolbar { ToolbarItem(placement:.cancellationAction) { Button("Закрыть") { showDownloads = false } } } }
         }
-        .confirmationDialog("Остановить загрузку? Готовые главы останутся на устройстве.",
-             isPresented:Binding(get:{stopJob != nil},set:{if !$0 {stopJob = nil}}),titleVisibility:.visible,presenting:stopJob) { id in
+        .alert("Остановить загрузку? Готовые главы останутся на устройстве.",
+             isPresented:Binding(get:{stopJob != nil},set:{if !$0 {stopJob = nil}}),presenting:stopJob) { id in
+            Button("Отмена",role:.cancel) {}
             Button("Остановить",role:.destructive) { DownloadQueue.shared.cancel(id,owner:api.owner) }
         }
         .alert("MangaLib",isPresented:Binding(get:{api.issue != nil},set:{if !$0 {api.issue = nil}})) {
@@ -131,10 +155,11 @@ struct Poster:View {
     let book:Book
     var body:some View {
         VStack(alignment:.leading,spacing:8) {
-            Color.white.opacity(0.06).aspectRatio(0.7,contentMode:.fit)
-                .overlay { BookCover(url:book.cover) }.clipShape(RoundedRectangle(cornerRadius:12))
+            Color.primary.opacity(0.06).aspectRatio(0.7,contentMode:.fit)
+                .overlay { BookCover(url:book.cover) }.clipShape(RoundedRectangle(cornerRadius:12,style:.continuous))
+                .overlay(RoundedRectangle(cornerRadius:12,style:.continuous).strokeBorder(.primary.opacity(0.09),lineWidth:0.7))
             Text(book.title).font(.subheadline.weight(.semibold)).lineLimit(2,reservesSpace:true)
-                .multilineTextAlignment(.leading).foregroundStyle(.white)
+                .multilineTextAlignment(.leading).foregroundStyle(Color.primary)
         }.contentShape(Rectangle())
     }
 }
@@ -145,7 +170,7 @@ struct BookLine:View {
         HStack(spacing:13) {
             BookCover(url:book.cover).frame(width:50,height:71).clipShape(RoundedRectangle(cornerRadius:8))
             VStack(alignment:.leading,spacing:6) {
-                Text(book.title).font(.headline).lineLimit(2).foregroundStyle(.white)
+                Text(book.title).font(.headline).lineLimit(2).foregroundStyle(Color.primary)
                 if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
             }
             Spacer()
@@ -198,22 +223,23 @@ struct Discover:View {
                         Text("Продолжить чтение").font(.title2.bold())
                         Button { selected = visit.book } label: {
                             BookLine(book:visit.book,detail:"Глава \(visit.edition.num) · стр. \(visit.page)")
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(.plain).padding(12)
+                        .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:18,style:.continuous))
                     }.padding(.horizontal)
                 }
                 ForEach(headings.indices,id:\.self) { i in
                     VStack(alignment:.leading,spacing:12) {
-                        Text(headings[i]).font(.title2.bold()).padding(.horizontal)
+                        Text(headings[i]).font(.title2.bold()).padding(.horizontal).accessibilityAddTraits(.isHeader)
                         if let row = shelves[i] {
                             if row.isEmpty { Button("Не удалось загрузить. Повторить") { revision += 1 }.padding(.horizontal) }
                             else {
                                 ScrollView(.horizontal) {
                                     LazyHStack(alignment:.top,spacing:12) {
                                         ForEach(row) { book in
-                                            Button { selected = book } label: { Poster(book:book).frame(width:124) }.buttonStyle(.plain)
+                                            Button { selected = book } label: { Poster(book:book).frame(width:128) }.buttonStyle(.plain)
                                         }
-                                    }.padding(.horizontal)
-                                }.scrollIndicators(.hidden)
+                                    }.scrollTargetLayout()
+                                }.contentMargins(.horizontal,16,for:.scrollContent).scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
                             }
                         } else { ProgressView().frame(maxWidth:.infinity,minHeight:140) }
                     }
@@ -223,8 +249,7 @@ struct Discover:View {
                     }
                 }
             }.padding(.vertical,14)
-        }.background(Color.black).navigationTitle("Главная")
-        .toolbar { NavigationLink { OfflineView() } label: { Image(systemName:"arrow.down.circle") }.accessibilityLabel("Загрузки") }
+        }.background(Color(uiColor:.systemBackground)).navigationTitle("Главная")
         .refreshable { revision += 1; refreshVisit() }
         .onAppear { refreshVisit() }.onChange(of:api.user) { _,_ in refreshVisit() }
         .onChange(of:incognito) { _,_ in refreshVisit() }

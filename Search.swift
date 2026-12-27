@@ -30,22 +30,23 @@ private extension Service {
 
 private struct SearchPoster:View {
     let hit:SearchHit
-    @ScaledMetric(relativeTo:.caption) private var titleSize:CGFloat = 11.5
-    @ScaledMetric(relativeTo:.caption2) private var detailSize:CGFloat = 10
+    @ScaledMetric(relativeTo:.caption) private var titleSize:CGFloat = 12.5
+    @ScaledMetric(relativeTo:.caption2) private var detailSize:CGFloat = 11
     var body:some View {
         VStack(alignment:.leading,spacing:0) {
-            Color(white:0.08)
+            Color(uiColor:.secondarySystemBackground)
                 .aspectRatio(SearchLayout.ratio,contentMode:.fit)
                 .overlay { BookCover(url:hit.book.cover) }
-                .clipShape(RoundedRectangle(cornerRadius:7,style:.continuous))
+                .clipShape(RoundedRectangle(cornerRadius:10,style:.continuous))
+                .overlay(RoundedRectangle(cornerRadius:10,style:.continuous).strokeBorder(.primary.opacity(0.09),lineWidth:0.7))
                 .accessibilityHidden(true)
             Text(verbatim:hit.book.title)
                 .font(.system(size:titleSize,weight:.semibold))
                 .lineLimit(2).fixedSize(horizontal:false,vertical:true)
-                .foregroundStyle(.white).padding(.top,7)
+                .foregroundStyle(Color.primary).padding(.top,7)
             if !hit.caption.isEmpty {
                 Text(verbatim:hit.caption)
-                    .font(.system(size:detailSize)).foregroundStyle(Color(white:0.62))
+                    .font(.system(size:detailSize)).foregroundStyle(Color.secondary)
                     .lineLimit(1).padding(.top,1)
             }
         }
@@ -84,7 +85,7 @@ struct CatalogSearch:View {
                 results(layout)
             }
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(Color(uiColor:.systemBackground).ignoresSafeArea())
         .task(id:"\(retry).\(phrase)") { await search(phrase) }
         .onAppear { if phrase.isEmpty { focused = true } }
         .sheet(item:$selected) { Contents(book:$0) }
@@ -129,7 +130,7 @@ struct CatalogSearch:View {
             if compact {
                 Button { focused = true } label: {
                     Text(verbatim:phrase).font(.system(.subheadline,weight:.semibold))
-                        .lineLimit(1).foregroundStyle(.white)
+                        .lineLimit(1).foregroundStyle(Color.primary)
                         .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
                 }.padding(.horizontal,50).accessibilityHint("Изменить запрос")
                 HStack {
@@ -137,7 +138,7 @@ struct CatalogSearch:View {
                         Image(systemName:"chevron.left").font(.system(size:18,weight:.semibold))
                             .foregroundStyle(.tint).frame(width:40,height:40)
                             .background(.thinMaterial,in:Circle())
-                            .overlay(Circle().strokeBorder(.white.opacity(0.13),lineWidth:0.7))
+                            .overlay(Circle().strokeBorder(.primary.opacity(0.13),lineWidth:0.7))
                             .frame(width:44,height:44)
                     }.accessibilityLabel("К новому поиску")
                     Spacer()

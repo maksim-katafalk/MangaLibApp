@@ -112,7 +112,7 @@ struct Editor: View {
         NavigationStack {
             Form {
                 Section { Text(book.title).font(.title2.bold())
-                    if let url = URL(string:"https://mangalib.org/ru/manga/"+book.id) { Link("Открыть на сайте",destination:url) }
+                    if let url = URL(string:"https://mangalib.org/ru/manga/"+book.id) { WebLink("Открыть на сайте",destination:url) }
                 }
                 if api.busy { ProgressView("Проверяем данные…") }
                 if let issue = api.issue { Text(issue).foregroundStyle(.orange) }

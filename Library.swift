@@ -22,11 +22,11 @@ private struct ShelfTile:View {
     let editing:Bool
     let checked:Bool
     var cover:some View {
-        Color.white.opacity(0.08).aspectRatio(0.7,contentMode:.fit)
+        Color.primary.opacity(0.08).aspectRatio(0.7,contentMode:.fit)
             .overlay { BookCover(url:book.cover) }.clipShape(RoundedRectangle(cornerRadius:row ? 8 : 12))
             .overlay(alignment:.topTrailing) { ChapterBadge(count:count).padding(4) }
             .overlay(alignment:.bottomLeading) {
-                if pinned { Image(systemName:"pin.fill").font(.caption2).padding(5).background(.black.opacity(0.8),in:Circle()).padding(4) }
+                if pinned { Image(systemName:"pin.fill").foregroundStyle(.white).font(.caption2).padding(5).background(.black.opacity(0.8),in:Circle()).padding(4) }
             }
             .overlay {
                 if editing {
@@ -65,6 +65,7 @@ struct LibraryView:View {
     @ObservedObject private var pending = OfflineSync.shared
     @ObservedObject private var shelf = Shelf.shared
     @ObservedObject private var following = Following.shared
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("library.rows") private var rows = false
     @AppStorage("library.sort") private var sort = 0
     @AppStorage("privateReading") private var privacy = false
@@ -190,7 +191,7 @@ struct LibraryView:View {
             NavigationLink { OfflineView() } label: {
                 Label("Загрузки · \(total)",systemImage:"arrow.down.circle.fill")
             }
-        }.font(.subheadline.weight(.medium))
+        }.font(.subheadline.weight(.semibold)).frame(minHeight:38)
         if filter != 0 {
             Button { filter = 0; finish() } label: {
                 Label(["Все","Отслеживаемые","С новыми главами","Закреплённые","Начатые"][filter],systemImage:"xmark.circle.fill")
@@ -205,6 +206,7 @@ struct LibraryView:View {
         }
     }
     var body:some View {
+        let useRows = rows || typeSize.isAccessibilitySize
         let files = available
         let counts = news
         let books = visible(files,counts)
@@ -216,10 +218,10 @@ struct LibraryView:View {
                 if books.isEmpty && (!api.busy || downloaded) {
                     ContentUnavailableView(downloaded ? "Нет скачанных тайтлов" : "Тайтлов пока нет",systemImage:downloaded ? "arrow.down.circle" : "books.vertical",description:Text(filter != 0 ? "Сбросьте фильтр, чтобы увидеть все тайтлы." : downloaded ? "Скачайте главы в карточке тайтла." : "Добавьте закладку или включите отслеживание в карточке тайтла."))
                 }
-                LazyVGrid(columns:rows ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum:102,maximum:174),spacing:12,alignment:.top)],alignment:.leading,spacing:16) {
+                LazyVGrid(columns:useRows ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum:102,maximum:174),spacing:12,alignment:.top)],alignment:.leading,spacing:16) {
                     ForEach(books) { book in
                         Button { select(book) } label: {
-                            ShelfTile(book:book,row:rows,pinned:pins.contains(book.id),count:counts[book.id] ?? 0,offline:sizes[book.id] ?? 0,editing:editing,checked:selection.contains(book.id))
+                            ShelfTile(book:book,row:useRows,pinned:pins.contains(book.id),count:counts[book.id] ?? 0,offline:sizes[book.id] ?? 0,editing:editing,checked:selection.contains(book.id))
                         }.buttonStyle(.plain)
                     }
                 }
@@ -228,7 +230,7 @@ struct LibraryView:View {
                     Button("Загрузить ещё") { api.perform { try await api.load(api.folder,append:true) } }.frame(maxWidth:.infinity)
                 }
             }.padding(.horizontal,16).padding(.vertical,10)
-        }.background(Color.black).navigationTitle("Библиотека")
+        }.background(Color(uiColor:.systemBackground)).navigationTitle("Библиотека")
         .toolbar {
             ToolbarItemGroup(placement:.topBarTrailing) {
                 if editing { Button("Готово") { finish() } }

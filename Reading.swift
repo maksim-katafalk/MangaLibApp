@@ -47,7 +47,7 @@ struct Contents:View {
     @State private var downloading = false
     @State private var showingQueue = false
     @AppStorage("chapterStyle") var chapterStyle = 0
-    @AppStorage("accent") var accent = 0
+    @AppStorage("accent") var accent = Accent.standard
     @ObservedObject var queue = DownloadQueue.shared
     @State private var localOnly = false
     @State private var loading = true
@@ -83,6 +83,7 @@ struct Contents:View {
             list = chapters
         } catch {
             if Task.isCancelled { return }
+            EventLog.shared.write(.reader,"Не удалось получить оглавление",error:error)
             problem = error.localizedDescription
         }
         if list.isEmpty {
@@ -121,7 +122,7 @@ struct Contents:View {
                         HStack(spacing:6) {
                             ForEach(details.genres.components(separatedBy:" · "),id:\.self) { name in
                                 Text(name).font(.caption).foregroundStyle(.secondary).padding(.horizontal,11).padding(.vertical,5)
-                                    .background(Color.white.opacity(0.10),in:Capsule())
+                                    .background(Color.primary.opacity(0.09),in:Capsule())
                             }
                         }
                     }.scrollIndicators(.hidden)
@@ -129,13 +130,13 @@ struct Contents:View {
                 if !details.summary.isEmpty {
                     Button { expanded.toggle() } label: {
                         VStack(alignment:.leading,spacing:6) {
-                            Text(details.summary).font(.subheadline).foregroundStyle(.white).lineLimit(expanded ? nil : 4)
+                            Text(details.summary).font(.subheadline).foregroundStyle(Color.primary).lineLimit(expanded ? nil : 4)
                             Text(expanded ? "Свернуть" : "Описание целиком").font(.caption)
                         }.multilineTextAlignment(.leading)
                     }
                 }
             }
-            if let url { Link("Открыть на сайте",destination:url).font(.subheadline) }
+            if let url { WebLink("Открыть на сайте",destination:url).font(.subheadline) }
         }
     }
     var canWatchFirst:Bool { !loading && problem == nil && details?.uploaded == 0 }
@@ -152,8 +153,8 @@ struct Contents:View {
                 } label: {
                     Text((local == nil && mark?.item != e.id ? "Читать" : "Продолжить") + " · \(e.title)")
                         .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
-                        .frame(maxWidth:.infinity,minHeight:42)
-                        .foregroundStyle(Color.black).background(Accent.color(accent),in:RoundedRectangle(cornerRadius:11))
+                        .frame(maxWidth:.infinity,minHeight:46)
+                        .foregroundStyle(Color.black).background(Accent.fill(accent),in:RoundedRectangle(cornerRadius:14,style:.continuous))
                 }.buttonStyle(.plain)
             }
             if localOnly {
@@ -199,7 +200,7 @@ struct Contents:View {
                     Text("В карточке на сайте указано глав — \(count). Для текущего профиля список не получен.").font(.footnote).foregroundStyle(.secondary)
                 }
                 if api.user == nil && !incognito { SignIn().buttonStyle(.borderless) }
-                if let url { Link("Проверить на MangaLib",destination:url).buttonStyle(.borderless) }
+                if let url { WebLink("Проверить на MangaLib",destination:url).buttonStyle(.borderless) }
             }
             Button("Обновить") { version += 1 }.buttonStyle(.borderless)
         }.padding(.vertical,5)
@@ -258,7 +259,7 @@ struct Contents:View {
             }.buttonStyle(.plain)
             downloadState(e)
         }.padding(card ? 11 : 0)
-        .background(card ? Color(white:0.11) : Color.clear,in:RoundedRectangle(cornerRadius:14))
+        .background(card ? Color(uiColor:.secondarySystemBackground) : Color.clear,in:RoundedRectangle(cornerRadius:14))
         .listRowInsets(EdgeInsets(top:compact ? 2 : 5,leading:18,bottom:compact ? 2 : 5,trailing:18))
         .listRowSeparator(card ? .hidden : .visible)
         .swipeActions(edge:.trailing,allowsFullSwipe:false) {
@@ -284,7 +285,7 @@ struct Contents:View {
                         ForEach(choices) { e in row(e) }
                     } header: { listHeader }
                 }
-            }.listStyle(.plain).scrollContentBackground(.hidden).background(Color.black)
+            }.listStyle(.plain).scrollContentBackground(.hidden).background(Color(uiColor:.systemBackground))
             .searchable(text:$filter,prompt:"Номер главы или команда")
             .navigationTitle("О тайтле").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -426,7 +427,7 @@ struct Reader:View {
                 let first = PageRules.index(pages,at:position.page)
                 checkingFirst = filter && pages.count > 1 && (first < 3 || first >= pages.count-3)
                 leaves = pages
-            } catch { problem = error.localizedDescription }
+            } catch { EventLog.shared.write(.reader,"Не удалось открыть главу",error:error); problem = error.localizedDescription }
         }
     }
     func navigate(_ target:Edition) {
@@ -443,12 +444,12 @@ struct Reader:View {
             do {
                 mark = try await api.create(book,edition:e,page:page,folder:folder)
                 if let lastRead { writer.offer(api,book,$mark,e,lastRead,leaves.count) }
-            } catch { problem = error.localizedDescription }
+            } catch { EventLog.shared.write(.sync,"Не удалось добавить закладку",error:error); problem = error.localizedDescription }
         }
     }
     var body:some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            Color(uiColor:.systemBackground).ignoresSafeArea()
             if let e = edition, !leaves.isEmpty, !checkingFirst {
                 PageCanvas(leaves:visible,mode:mode,start:spot,jump:jump,changed:change,tap:{bars.toggle()},next:{
                     if !noAdvance, edition?.id == e.id, requestTarget == nil, let next = e.neighbor(1,in:list) { navigate(next) }
@@ -541,7 +542,7 @@ struct Reader:View {
                     }
                 }
                 if filter && !hidden.isEmpty { Toggle("Показать скрытые (\(hidden.count))",isOn:$revealing) }
-            } label: { Image(systemName:"slider.horizontal.3") }
+            } label: { Image(systemName:"slider.horizontal.3").frame(width:36,height:44).contentShape(Rectangle()) }.accessibilityLabel("Настройки чтения")
             if incognito { Image(systemName:"eye.slash.fill") }
             else if edition?.inferred == true { Image(systemName:"iphone").accessibilityLabel("Позиция только на устройстве") }
             else if offline { Image(systemName:"arrow.down.circle.fill") }
@@ -566,7 +567,7 @@ struct Reader:View {
         HStack(spacing:14) {
             let prev = e.neighbor(-1,in:list)
             let next = e.neighbor(1,in:list)
-            Button { if let prev { navigate(prev) } } label: { Image(systemName:"backward.end.fill") }.disabled(prev == nil).accessibilityLabel("Предыдущая глава")
+            Button { if let prev { navigate(prev) } } label: { Image(systemName:"backward.end.fill").frame(width:32,height:44).contentShape(Rectangle()) }.disabled(prev == nil).accessibilityLabel("Предыдущая глава")
             if leaves.count > 1 {
                 Slider(value:Binding(get:{draft ?? Double(spot.page)},set:{draft = $0}),in:1...Double(leaves.count),step:1,onEditingChanged:{ editing in
                     if !editing, let value = draft {
@@ -578,8 +579,8 @@ struct Reader:View {
                 })
             }
             Text("\(Int(draft ?? Double(spot.page))) / \(leaves.count)").font(.caption.monospacedDigit())
-            Button { if let next { navigate(next) } } label: { Image(systemName:"forward.end.fill") }.disabled(next == nil).accessibilityLabel("Следующая глава")
-        }.padding().background(.ultraThinMaterial).disabled(adding)
+            Button { if let next { navigate(next) } } label: { Image(systemName:"forward.end.fill").frame(width:32,height:44).contentShape(Rectangle()) }.disabled(next == nil).accessibilityLabel("Следующая глава")
+        }.padding(.horizontal,14).padding(.vertical,6).background(.regularMaterial).disabled(adding)
     }
     var controls:some View {
         VStack {

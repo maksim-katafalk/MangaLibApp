@@ -63,7 +63,12 @@ private final class LeafView:UIView {
         spinner.startAnimating()
         work?.cancel()
         work = Task { [weak self] in
-            let result = try? await Artwork.image(source,width:width)
+            let result:UIImage?
+            do { result = try await Artwork.image(source,width:width) }
+            catch {
+                if !Task.isCancelled { EventLog.shared.write(.reader,"Не удалось показать страницу",error:error) }
+                result = nil
+            }
             guard !Task.isCancelled, let self else { return }
             self.picture.image = result
             self.spinner.stopAnimating()
@@ -111,7 +116,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         model = input
         last = input.start
         super.init(frame:.zero)
-        backgroundColor = .black
+        backgroundColor = .systemBackground
         contentInsetAdjustmentBehavior = .never
         showsHorizontalScrollIndicator = false
         showsVerticalScrollIndicator = false

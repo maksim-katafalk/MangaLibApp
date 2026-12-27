@@ -32,7 +32,7 @@ struct DownloadBatch:Codable,Identifiable {
     }
     @discardableResult private func persist() -> Bool {
         do { try JSONEncoder().encode(batches).write(to:file,options:.atomic); return true }
-        catch { return false }
+        catch { EventLog.shared.write(.download,"Ошибка записи очереди",error:error); return false }
     }
     func waiting(_ owner:Int,_ slug:String) -> Set<Int> {
         Set(batches.filter{$0.owner == owner && $0.book.id == slug}.flatMap{$0.ids})
@@ -57,10 +57,12 @@ struct DownloadBatch:Codable,Identifiable {
             api.issue = "Не удалось записать очередь. Проверьте свободное место."
             return
         }
+        EventLog.shared.write(.download,"Добавлено глав",code:fresh.count)
         wake(api)
     }
     func retry(_ id:UUID) {
         guard !Privacy.isOn,let index = batches.firstIndex(where:{$0.id == id}) else { return }
+        EventLog.shared.write(.download,"Повтор загрузки")
         let saved = batches[index].failed
         batches[index].failed = []
         batches[index].pending.append(contentsOf:saved)
@@ -70,6 +72,7 @@ struct DownloadBatch:Codable,Identifiable {
     }
     func cancel(_ id:UUID,owner:Int) {
         guard let job = batches.first(where:{$0.id == id && $0.owner == owner}) else { return }
+        EventLog.shared.write(.download,"Группа остановлена")
         let ids = job.ids
         batches.removeAll{$0.id == id}
         persist()
@@ -112,9 +115,11 @@ struct DownloadBatch:Codable,Identifiable {
             let ids = Set(finished.map(\.id))
             batches.removeAll{ids.contains($0.id)}
             if !persist() { batches = previous }
-            else if UserDefaults.standard.bool(forKey:"offlineAlerts") && !Privacy.isOn {
+            else {
                 for job in finished where job.owner == current {
                     let count = job.ids.count
+                    EventLog.shared.write(.download,"Группа завершена, глав",code:count)
+                    guard UserDefaults.standard.bool(forKey:"offlineAlerts"),!Privacy.isOn else { continue }
                     let message = count == 1 ? "Глава доступна офлайн" : "Все главы скачаны · \(count)"
                     Notices.send("batch."+job.id.uuidString,message,job.book.title)
                 }
@@ -146,6 +151,7 @@ struct DownloadBatch:Codable,Identifiable {
                         try shelf.add(owner,job.book,e,pages,mark:job.baseline)
                     } catch {
                         guard owner == service.owner,!Privacy.isOn else { return }
+                        EventLog.shared.write(.download,"Не удалось подготовить главу",error:error)
                         if error is URLError, let i = batches.firstIndex(where:{$0.id == job.id}) {
                             batches[i].message = "Нет связи. Очередь сохранена."
                             persist()
@@ -199,9 +205,10 @@ struct QueueStatus:View {
                     }
                 }.padding(.vertical,8)
             }.frame(height:jobs.count == 1 && jobs.first?.message == nil ? 90 : 143).background(.thinMaterial)
-            .confirmationDialog("Остановить загрузку? Скачанные главы останутся, незавершённые будут удалены.",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),titleVisibility:.visible,presenting:removing) { id in
+            .alert("Остановить загрузку?",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),presenting:removing) { id in
+                Button("Отмена",role:.cancel) {}
                 Button("Остановить",role:.destructive) { queue.cancel(id,owner:api.owner) }
-            }
+            } message: { _ in Text("Готовые главы останутся, незавершённые будут удалены.") }
         }
     }
 }
@@ -215,6 +222,7 @@ struct QuickDownloads:View {
     @Environment(\.dismiss) var dismiss
     @ObservedObject var shelf = Shelf.shared
     @ObservedObject var queue = DownloadQueue.shared
+    @AppStorage("accent") private var accent = Accent.standard
     @State private var selected = Set<Int>()
     @State private var team = ""
     @State private var filter = ""
@@ -262,9 +270,20 @@ struct QuickDownloads:View {
                                 selected = Set(available.filter{$0.order >= start}.prefix(count).map(\.id))
                             }
                         }
-                        Button("Выбрать видимые") { selected.formUnion(visible.map(\.id).filter{!reserved.contains($0)}) }
-                        Button("Снять выделение") { selected.removeAll() }
-                    } label: { Label("Быстрый выбор",systemImage:"checklist") }
+                        Button("Выбрать видимые",systemImage:"checkmark.circle") { selected.formUnion(visible.map(\.id).filter{!reserved.contains($0)}) }
+                        Button("Снять выделение",systemImage:"circle") { selected.removeAll() }
+                    } label: {
+                        HStack(spacing:12) {
+                            Label("Быстрый выбор",systemImage:"checklist")
+                            Spacer(minLength:0)
+                            Image(systemName:"chevron.up.chevron.down").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth:.infinity,minHeight:46,alignment:.leading)
+                        .padding(.horizontal,16).contentShape(Rectangle())
+                    }
+                    .menuIndicator(.hidden).buttonStyle(.plain)
+                    .listRowInsets(EdgeInsets(top:0,leading:0,bottom:0,trailing:0))
+                    .accessibilityLabel("Быстрый выбор")
                 } footer: {
                     Text("В автоматическом режиме берётся один перевод каждой главы с приоритетом текущей команды. Готовые и уже добавленные главы пропускаются.")
                 }
@@ -280,7 +299,8 @@ struct QuickDownloads:View {
                                     Text(e.lineTitle).lineLimit(2).foregroundStyle(.primary)
                                     Text(e.team).font(.caption).foregroundStyle(.secondary)
                                 }.multilineTextAlignment(.leading)
-                            }
+                                Spacer(minLength:0)
+                            }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
                         }.disabled(taken)
                     }
                 }
@@ -292,13 +312,13 @@ struct QuickDownloads:View {
                 Button { prepare(chosen) } label: {
                     Label("Скачать выбранные · \(chosen.count)",systemImage:"arrow.down.to.line")
                         .font(.headline).frame(maxWidth:.infinity).padding(.vertical,6)
-                }.buttonStyle(.borderedProminent).foregroundStyle(.black).disabled(chosen.isEmpty)
+                }.buttonStyle(.borderedProminent).tint(Accent.fill(accent)).foregroundStyle(.black).disabled(chosen.isEmpty)
                     .padding(.horizontal).padding(.vertical,8).background(.ultraThinMaterial)
             }
-            .confirmationDialog("Глав к загрузке — \(confirm.count). Может потребоваться много места и трафика.",isPresented:$confirmOpen,titleVisibility:.visible) {
+            .alert("Скачать главы (\(confirm.count))?",isPresented:$confirmOpen) {
                 Button("Скачать") { queue.enqueue(api,book,confirm,mark); dismiss() }
                 Button("Отмена",role:.cancel) {}
-            }
+            } message: { Text("Может потребоваться много места и трафика.") }
         }
     }
 }

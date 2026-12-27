@@ -17,7 +17,7 @@ struct HistoryView:View {
             }.swipeActions {
                 Button("Удалить",role:.destructive) { OfflineSync.shared.forget(api.owner,item.id); Visit.erase(api.owner,book:item.id); refresh() }.tint(.red)
             }
-        }.scrollContentBackground(.hidden).background(Color.black)
+        }.scrollContentBackground(.hidden).background(Color(uiColor:.systemBackground))
         .overlay {
             if items.isEmpty {
                 ContentUnavailableView(incognito ? "Приватный режим" : "Здесь появятся прочитанные тайтлы",systemImage:incognito ? "eye.slash" : "clock",description:Text(incognito ? "История скрыта, прогресс не сохраняется." : "История хранится только на устройстве."))
@@ -25,7 +25,8 @@ struct HistoryView:View {
         }
         .navigationTitle("История")
         .toolbar { if !items.isEmpty { Button("Очистить") { clear = true } } }
-        .confirmationDialog("Удалить историю и локальные позиции чтения? Закладки на сайте останутся.",isPresented:$clear,titleVisibility:.visible) {
+        .alert("Очистить историю и локальные позиции чтения?",isPresented:$clear) {
+            Button("Отмена",role:.cancel) {}
             Button("Удалить",role:.destructive) { OfflineSync.shared.forget(api.owner); Visit.erase(api.owner); refresh() }
         }
         .onAppear { refresh() }.onChange(of:api.user) { _,_ in refresh() }.onChange(of:incognito) { _,_ in refresh() }
@@ -124,13 +125,17 @@ struct OfflineView:View {
                 }
             }
         }
-        .confirmationDialog(clearAll ? (slug == nil ? "Удалить все загрузки этого профиля и остановить очередь?" : "Удалить все скачанные главы этого тайтла?") : "Удалить выбранные главы (\(pending.count))?",isPresented:$confirm,titleVisibility:.visible) {
+        .alert(clearAll ? "Удалить все загрузки?" : "Удалить выбранные главы (\(pending.count))?",isPresented:$confirm) {
             Button(clearAll ? "Удалить все" : "Удалить",role:.destructive) {
                 shelf.remove(pending,owner:api.owner,all:clearAll && slug == nil)
                 reset()
             }
             Button("Отмена",role:.cancel) {}
-        } message: { Text("Закладки на MangaLib и история чтения сохранятся.") }
+        } message: {
+            Text(clearAll && slug == nil
+                 ? "Все главы этого профиля будут удалены с устройства, а очередь остановлена. История и закладки сохранятся."
+                 : "Главы будут удалены с устройства. История и закладки сохранятся.")
+        }
         .onAppear { batches.wake(api) }
         .onChange(of:api.owner) { _,_ in reset(); selected = nil }
         .onChange(of:ids) { _,now in marked.formIntersection(now); if now.isEmpty { reset() } }
@@ -164,14 +169,14 @@ struct Watchlist:View {
 struct SettingsView:View {
     @EnvironmentObject var api:Service
     @AppStorage("privateReading") var incognito = false
-    @AppStorage("accent") var accent = 0
+    @AppStorage("accent") var accent = Accent.standard
     @AppStorage("searchList") var rows = false
     @AppStorage("searchColumns") var columns = 3
     @AppStorage("chapterStyle") var chapterStyle = 0
     var chosen:Color { Accent.color(accent) }
     @AppStorage("manualOnly") var manualOnly = false
     @AppStorage("reader.mode") var mode = 0
-    @AppStorage("noAdvance") var noAdvance = false
+    @AppStorage("theme") var theme = 2
     @AppStorage("hideCredits") var hideCredits = false
     @AppStorage("hideIsland") var hideIsland = false
     @AppStorage("offlineAlerts") var files = false
@@ -191,37 +196,50 @@ struct SettingsView:View {
                         Text("ID \(String(uid))").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Link("Изменить аватар на MangaLib",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/settings/info/avatar")!)
-                Link("Редактировать профиль",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/settings/info")!)
+                WebLink("Изменить аватар",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/settings/info/avatar")!,symbol:"person.crop.square")
+                WebLink("Редактировать профиль",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/settings/info")!,symbol:"person.crop.circle.badge.pencil")
 
-                Button("Обновить профиль") { api.perform { try await api.restore() } }.disabled(api.busy)
+                Button("Обновить профиль",systemImage:"arrow.clockwise") { api.perform { try await api.restore() } }.disabled(api.busy)
             } else { SignIn() }
             NavigationLink { InsightsView() } label: { Label("Статистика чтения",systemImage:"chart.bar.fill").foregroundStyle(chosen) }
             if let warning = api.warning { Text(warning).font(.footnote).foregroundStyle(.orange) }
-            if api.hasLogin { Button("Выйти",role:.destructive) { confirmLogout = true }.disabled(api.busy) }
+            if api.hasLogin { Button("Выйти",systemImage:"rectangle.portrait.and.arrow.right",role:.destructive) { confirmLogout = true }.tint(.red).disabled(api.busy) }
         }
     }
     var interface:some View {
         Section("Интерфейс") {
             VStack(alignment:.leading,spacing:10) {
-                Text("Акцентный цвет")
+                Label("Тема",systemImage:"circle.lefthalf.filled")
+                Picker("Тема",selection:$theme) {
+                    Text("Авто").tag(0)
+                    Text("Светлая").tag(1)
+                    Text("Тёмная").tag(2)
+                }.pickerStyle(.segmented)
+            }.padding(.vertical,6)
+            VStack(alignment:.leading,spacing:10) {
+                Label("Акцентный цвет",systemImage:"paintpalette")
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:34))],spacing:10) {
                     ForEach(Accent.colors.indices,id:\.self) { i in
                         Button { accent = i } label: {
-                            Circle().fill(Accent.colors[i]).frame(width:32,height:32)
+                            Circle().fill(Accent.colors[i]).frame(width:31,height:31)
+                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.17),lineWidth:1))
                                 .overlay { if i == accent { Image(systemName:"checkmark").bold().foregroundStyle(.black) } }
-                        }.buttonStyle(.plain).accessibilityLabel(Accent.names[i]).accessibilityAddTraits(i == accent ? .isSelected : [])
+                        }.buttonStyle(.plain).frame(minHeight:40).accessibilityLabel(Accent.names[i]).accessibilityAddTraits(i == accent ? .isSelected : [])
                     }
                 }
             }
             NavigationLink { IconPicker() } label: { Label("Иконка приложения",systemImage:"app.dashed").foregroundStyle(chosen) }
             NavigationLink { LayoutOptions() } label: {
-                LabeledContent("Отображение поиска") {
+                HStack {
+                    Label("Отображение поиска",systemImage:"magnifyingglass").foregroundStyle(Color.primary)
+                    Spacer(minLength:6)
                     Text(rows ? "Список" : "\(columns) столбца").foregroundStyle(chosen)
                 }.foregroundStyle(chosen)
             }
             NavigationLink { LayoutOptions(chapters:true) } label: {
-                LabeledContent("Список глав") {
+                HStack {
+                    Label("Список глав",systemImage:"list.bullet").foregroundStyle(Color.primary)
+                    Spacer(minLength:6)
                     Text(ChapterPreview.names[min(max(0,chapterStyle),2)]).foregroundStyle(chosen)
                 }.foregroundStyle(chosen)
             }
@@ -239,19 +257,13 @@ struct SettingsView:View {
             Text("Отправляет позицию на MangaLib после паузы в чтении. Для новой закладки один раз выберите папку в читалке.")
         }
         Section {
-            Menu {
-                Picker("Чтение",selection:$mode) {
-                    Text("Лента").tag(0)
-                    Text("Слева направо").tag(1)
-                    Text("Справа налево").tag(2)
+            NavigationLink { ReadingLayoutOptions() } label: {
+                HStack {
+                    Label("Режим чтения",systemImage:"book.pages")
+                    Spacer(minLength:8)
+                    Text(ReadingLayoutOptions.name(mode)).foregroundStyle(chosen)
                 }
-            } label: {
-                HStack { Text("Чтение").foregroundStyle(Color.primary); Spacer()
-                    Text(mode == 0 ? "Лента" : mode == 1 ? "Слева направо" : "Справа налево")
-                    Image(systemName:"chevron.up.chevron.down").font(.caption)
-                }.foregroundStyle(chosen)
             }
-            Toggle("Продолжать следующую главу",isOn:Binding(get:{!noAdvance},set:{noAdvance = !$0}))
         }
         Section {
             Toggle("Скрывать рекламу · бета",isOn:$hideCredits)
@@ -278,28 +290,35 @@ struct SettingsView:View {
             Section {
                 Toggle("Новые главы",isOn:permission($chapters)).disabled(incognito)
                 Toggle("Завершение всей загрузки",isOn:permission($files)).disabled(incognito)
-                Toggle("Загрузки в Dynamic Island",isOn:Binding(get:{!hideIsland},set:{ hideIsland = !$0; DownloadQueue.shared.refreshProgress() })).disabled(incognito)
-                NavigationLink { Watchlist() } label: { Text("Отслеживаемые").foregroundStyle(chosen) }
+                NavigationLink { IslandOptions() } label: {
+                    HStack {
+                        Label("Dynamic Island",systemImage:"iphone.gen3")
+                        Spacer()
+                        Text(incognito ? "Пауза" : hideIsland ? "Выкл." : "Вкл.").foregroundStyle(.secondary)
+                    }
+                }
+                NavigationLink { Watchlist() } label: { Label("Отслеживаемые",systemImage:"bell").foregroundStyle(chosen) }
             } header: { Text("Уведомления") } footer: {
                 Text("Уведомление приходит после загрузки всей группы. На экране блокировки может быть видно название тайтла. Колокольчик в карточке включает отслеживание новых глав на этом устройстве.")
             }
-            Section("На устройстве") {
+            Section {
                 if !incognito { LabeledContent("Тайтлов в истории",value:String(Visit.list(api.owner).count)) }
-                NavigationLink { OfflineView() } label: { Text("Загрузки").foregroundStyle(chosen) }
+                NavigationLink { OfflineView() } label: { Label("Загрузки",systemImage:"arrow.down.circle").foregroundStyle(chosen) }
                 Button("Очистить кеш · \(ByteCountFormatter.string(fromByteCount:Int64(cache),countStyle:.file))") {
                     Task { await PageBytes.shared.clear(); cache = await PageBytes.shared.size() }
                 }
-                Text("Скачанные главы останутся на устройстве.").font(.footnote).foregroundStyle(.secondary)
-            }
+            } header: { Text("На устройстве") } footer: { Text("Очистка кеша сохраняет скачанные главы.") }
             Section {
-                Text("MangaLib · 0.5.0 · сборка \(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—")").font(.footnote).foregroundStyle(.secondary)
-            }
-        }.toggleStyle(ContrastToggle(color:chosen,white:accent == 0))
+                NavigationLink { LogView() } label: { Label("Журнал событий",systemImage:"doc.text.magnifyingglass") }
+            } footer: { Text(EventLog.version).frame(maxWidth:.infinity,alignment:.center).padding(.top,6) }
+        }.toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
+        .scrollContentBackground(.hidden).background(Color(uiColor:.systemBackground))
         .navigationTitle("Настройки").task { cache = await PageBytes.shared.size() }
         .onChange(of:manualOnly) { _,manual in if manual { OfflineSync.shared.forget(api.owner) } }
-        .confirmationDialog("Выйти из аккаунта? Загрузки профиля будут скрыты до следующего входа.",isPresented:$confirmLogout,titleVisibility:.visible) {
+        .alert("Выйти из аккаунта?",isPresented:$confirmLogout) {
+            Button("Отмена",role:.cancel) {}
             Button("Выйти",role:.destructive) { api.logout() }
-        }
+        } message: { Text("Загрузки профиля будут скрыты до следующего входа.") }
         .alert("Разрешите уведомления в настройках iOS",isPresented:$denied) {
             Button("Настройки") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) }
             Button("Закрыть",role:.cancel) {}

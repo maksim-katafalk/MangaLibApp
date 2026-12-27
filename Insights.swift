@@ -80,7 +80,7 @@ import Charts
 
 struct InsightsView:View {
     @EnvironmentObject private var api:Service
-    @AppStorage("accent") private var accent = 0
+    @AppStorage("accent") private var accent = Accent.standard
     @AppStorage("privateReading") private var privacy = false
     @State private var log = ActivityData()
     @State private var today = Date()
@@ -89,7 +89,7 @@ struct InsightsView:View {
     @State private var error = false
     @State private var selectedDay:Date?
     private var tint:Color { Accent.color(accent) }
-    private var surface:Color { Color(white:0.115) }
+    private var surface:Color { Color(uiColor:.secondarySystemBackground) }
     private let names = ["Янв","Фев","Мар","Апр","Май","Июн","Июл","Авг","Сен","Окт","Ноя","Дек"]
     private var years:[Int] {
         Array(Set(log.days.keys.map{$0/10000}+[ActivityData.calendar.component(.year,from:today)])).sorted(by:>)
@@ -120,7 +120,7 @@ struct InsightsView:View {
                             let shade = min(1.0,0.3 + sqrt(Double(count))/10)
                             let future = ActivityData.key(day) > ActivityData.key(today)
                             RoundedRectangle(cornerRadius:2)
-                                .fill(future ? Color.clear : count == 0 ? Color(white:0.18) : tint.opacity(shade))
+                                .fill(future ? Color.clear : count == 0 ? Color(uiColor:.systemFill) : tint.opacity(shade))
                                 .aspectRatio(1,contentMode:.fit)
                                 .onTapGesture { if !future { selectedDay = day } }
                                 .accessibilityLabel(day.formatted(date:.long,time:.omitted) + ", страниц \(count)")
@@ -195,7 +195,7 @@ struct InsightsView:View {
                     Button("Очистить локальную статистику",role:.destructive) { confirm = true }.font(.footnote).padding(.vertical,14)
                 }
             }.frame(maxWidth:580).padding(.horizontal,15).padding(.vertical,12)
-        }.background(Color.black).navigationTitle("Статистика").navigationBarTitleDisplayMode(.inline)
+        }.background(Color(uiColor:.systemBackground)).navigationTitle("Статистика").navigationBarTitleDisplayMode(.inline)
         .onAppear { today = Date(); log = ReadingMeter.read(api.owner) }
         .onChange(of:api.user) { _,_ in log = ReadingMeter.read(api.owner) }
         .onChange(of:privacy) { _,_ in log = ReadingMeter.read(api.owner) }

@@ -60,7 +60,7 @@ struct TransferStats:View {
                 if !notice.isEmpty { Text(notice).font(.footnote).foregroundStyle(.secondary) }
             }.padding(.top,10)
         } label: { Label("Перенос статистики",systemImage:"arrow.left.arrow.right").foregroundStyle(.tint) }
-        .padding().background(Color(white:0.115),in:RoundedRectangle(cornerRadius:13))
+        .padding().background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:13))
         .fileExporter(isPresented:$exporting,document:document,contentType:.json,defaultFilename:"MangaLib-Stats") { result in
             if case .failure = result { notice = "Не удалось сохранить файл." }
             document = nil

@@ -13,7 +13,12 @@ enum Notices {
         content.title = title
         content.body = message
         content.sound = .default
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:id,content:content,trigger:nil),withCompletionHandler:nil)
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:id,content:content,trigger:nil)) { error in
+            Task { @MainActor in
+                if let error { EventLog.shared.write(.alerts,"Не удалось запланировать уведомление",error:error) }
+                else { EventLog.shared.write(.alerts,"Уведомление передано iOS") }
+            }
+        }
     }
 }
 
@@ -232,7 +237,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
     }
     @discardableResult private func save() -> Bool {
         do { try JSONEncoder().encode(items).write(to:manifest,options:.atomic); return true }
-        catch { return false }
+        catch { EventLog.shared.write(.download,"Не удалось сохранить индекс загрузок",error:error); return false }
     }
     func entry(_ owner:Int,_ edition:Edition) -> SavedChapter? {
         items.first { $0.owner == owner && $0.edition.id == edition.id }
@@ -275,7 +280,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
         if success {
             items[i].done.insert(index)
             items[i].failures.remove(index)
-        } else { items[i].failures.insert(index) }
+        } else { items[i].failures.insert(index); EventLog.shared.write(.download,"Страница не загрузилась",failed:true) }
         let chapter = items[i]
         if chapter.done.count + chapter.failures.count == chapter.leaves.count {
             save()

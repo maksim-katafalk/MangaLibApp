@@ -220,6 +220,7 @@ private final class LoginBrowser: NSObject, ObservableObject, WKNavigationDelega
                 return
             }
         }
+        EventLog.shared.write(.account,"Ошибка страницы входа",error:error)
         if ats {
             blocked(url ?? lastURL, code: e.code)
         } else {
@@ -294,7 +295,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         Task {
             defer { busy = false }
             do { try await job() }
-            catch { issue = error is Problem ? error.localizedDescription : "Ошибка соединения (\((error as NSError).code)). Обновите данные." }
+            catch { EventLog.shared.write(.account,"Операция профиля не завершена",error:error); issue = error is Problem ? error.localizedDescription : "Ошибка соединения (\((error as NSError).code)). Обновите данные." }
         }
     }
     func logout() {
@@ -323,7 +324,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         guard let access = d["access_token"] as? String, !access.isEmpty else { throw Problem("LibSocial не вернул токен.") }
         let next = Session(access:access,refresh:d["refresh_token"] as? String ?? (fields["refresh_token"]))
         session = next
-        do { try next.save(); warning = nil } catch { warning = error.localizedDescription }
+        do { try next.save(); warning = nil } catch { EventLog.shared.write(.account,"Не удалось сохранить сессию",error:error); warning = error.localizedDescription }
     }
     func request(_ path: String, query: [String:String] = [:], body: Object? = nil, auth: Bool = true, retry: Bool = true, fields:[String] = []) async throws -> Object {
         guard let base = URL(string:"https://api.cdnlibs.org/api"+path), base.host == "api.cdnlibs.org" else { throw Problem("Неверный адрес запроса.") }
@@ -343,7 +344,13 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         }
         try Task.checkCancellation()
         if path == "/bookmarks", body != nil, Privacy.isOn { throw Problem("Включён приватный режим.") }
-        let (bytes,response) = try await http.data(for:r)
+        let area:LogArea = path.hasPrefix("/auth/") ? .account : path.hasPrefix("/bookmarks") ? .sync : .network
+        let bytes:Data, response:URLResponse
+        do { (bytes,response) = try await http.data(for:r) }
+        catch {
+            EventLog.shared.write(area,"Сетевой запрос не выполнен",error:error)
+            throw error
+        }
         guard generation == epoch else { throw CancellationError() }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 && auth && retry, let token = session?.refresh {
@@ -367,8 +374,8 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         case "/bookmarks": stage = body == nil ? "Библиотека" : "Сохранение"
         default: stage = path.hasPrefix("/bookmarks/folder/") ? "Папки" : "Чтение"
         }
-        guard (200...299).contains(status) else { throw Problem("\(stage) · HTTP \(status). " + ([400,401].contains(status) ? "Войдите заново." : "Обновите данные и проверьте соединение.")) }
-        guard let result = (try? JSONSerialization.jsonObject(with:bytes)) as? Object else { throw Problem("\(stage) · неожиданный ответ. Проверьте данные на сайте.") }
+        guard (200...299).contains(status) else { EventLog.shared.write(area,"Ошибка HTTP",failed:true,code:status); throw Problem("\(stage) · HTTP \(status). " + ([400,401].contains(status) ? "Войдите заново." : "Обновите данные и проверьте соединение.")) }
+        guard let result = (try? JSONSerialization.jsonObject(with:bytes)) as? Object else { EventLog.shared.write(area,"Неизвестный формат ответа",failed:true); throw Problem("\(stage) · неожиданный ответ. Проверьте данные на сайте.") }
         return result
     }
     func restore() async throws {

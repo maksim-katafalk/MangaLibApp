@@ -3,7 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 app=build/Payload/MangaLib.app
 widget="$app/PlugIns/MangaLibProgress.appex"
-mkdir -p "$widget"
+mkdir -p "$app/PlugIns" build/Progress.xcodeproj
+cp ProgressProject.pbxproj build/Progress.xcodeproj/project.pbxproj
+xcrun --sdk macosx swiftc -parse-as-library -DLOG_TESTS EventLog.swift -o build/LogChecks
+build/LogChecks
 xcrun --sdk macosx swiftc -parse-as-library -DBATCH_TESTS BatchProgress.swift -o build/BatchChecks
 build/BatchChecks
 xcrun --sdk macosx swiftc -parse-as-library -DICON_BUILD AppIcons.swift -o build/IconTool
@@ -19,18 +22,18 @@ xcrun --sdk macosx swiftc -parse-as-library -DOCR_TESTS CreditOCR.swift ReaderDa
 build/CreditChecks
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 ios=(xcrun --sdk iphoneos swiftc -sdk "$sdk" -swift-version 5 -parse-as-library -target arm64-apple-ios18.0 -O)
-"${ios[@]}" -DWIDGET -application-extension Island.swift -o "$widget/MangaLibProgress"
-cp SiteIcon.png "$widget/Badge.png"
 "${ios[@]}" *.swift -o "$app/MangaLib"
 cat > "$app/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundleDevelopmentRegion</key><string>ru</string>
 <key>CFBundleExecutable</key><string>MangaLib</string>
 <key>CFBundleDisplayName</key><string>MangaLib</string>
 <key>CFBundleName</key><string>MangaLib</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.5.0</string>
+<key>CFBundleShortVersionString</key><string>0.5.1</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
@@ -45,15 +48,17 @@ cat > "$app/Info.plist" <<EOF
 <key>CFBundleIconFiles</key><array><string>Icon60@2x.png</string><string>Icon60@3x.png</string></array>
 </dict></plist>
 EOF
-cat > "$widget/Info.plist" <<EOF
+cat > build/Progress.plist <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundleDevelopmentRegion</key><string>ru</string>
 <key>CFBundleExecutable</key><string>MangaLibProgress</string>
 <key>CFBundleDisplayName</key><string>MangaLib</string>
 <key>CFBundleName</key><string>MangaLibProgress</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp.Progress</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleShortVersionString</key><string>0.5.0</string>
+<key>CFBundleShortVersionString</key><string>0.5.1</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
@@ -61,7 +66,18 @@ cat > "$widget/Info.plist" <<EOF
 <key>NSExtension</key><dict><key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string></dict>
 </dict></plist>
 EOF
+xcodebuild -quiet -project build/Progress.xcodeproj -target MangaLibProgress -configuration Release \
+  -sdk iphoneos -arch arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+  CONFIGURATION_BUILD_DIR="$PWD/build/products" OBJROOT="$PWD/build/objects" build
+ditto build/products/MangaLibProgress.appex "$widget"
+cp SiteIcon.png "$widget/Badge.png"
 build/IconTool "$app"
+for key in Icon Noir Paper Ember Sun Classic; do
+  cmp "$app/Preview-$key.png" "$app/${key}60@3x.png"
+done
+test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$widget/Info.plist")" = com.apple.widgetkit-extension
+test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$(plutil -extract CFBundleVersion raw "$widget/Info.plist")"
+echo 'Widget and preview checks passed'
 plutil -lint "$app/Info.plist" "$widget/Info.plist"
 test -x "$widget/MangaLibProgress"
 xcrun lipo "$widget/MangaLibProgress" -verify_arch arm64

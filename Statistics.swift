@@ -43,7 +43,7 @@ struct StatisticsView:View {
             }
         }.padding(.vertical,8)
     }
-    @AppStorage("accent") var accent = 0
+    @AppStorage("accent") var accent = Accent.standard
     var body:some View {
         List {
             if let stats {
@@ -58,7 +58,7 @@ struct StatisticsView:View {
             if let errorText { Text(errorText).font(.subheadline).foregroundStyle(.secondary) }
             Section {
                 Button("Обновить") { Task { await refresh() } }.disabled(busy)
-                Link("Полная статистика на сайте",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/statistics")!)
+                WebLink("Полная статистика на сайте",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/statistics")!)
             } footer: { Text("Данные из профиля MangaLib. Сайт может учитывать чтение в приложении и браузере по-разному.") }
         }.navigationTitle("Статистика").task { await refresh() }
     }

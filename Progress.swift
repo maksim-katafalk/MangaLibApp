@@ -77,6 +77,7 @@ struct Visit:Codable, Identifiable {
                 if let i = api.books.firstIndex(where:{$0.id == book.id}) { api.books[i].page = p.page }
                 if change.manual { note = "Сохранено на MangaLib" }
             } catch {
+                EventLog.shared.write(.sync,"Не удалось сохранить позицию",error:error)
                 if error.localizedDescription.contains("изменилась") { blocked = true }
                 note = error is Problem ? error.localizedDescription : "Нет связи с MangaLib. Позиция сохранена на устройстве."
             }
@@ -147,7 +148,7 @@ struct DeferredPosition:Codable {
                     if api.user == uid, let i = api.books.firstIndex(where:{$0.id == item.book.id}) { api.books[i].page = saved.page }
                 }
                 entries.removeAll{$0.revision == item.revision}
-            } catch { if error is URLError { return } }
+            } catch { EventLog.shared.write(.sync,"Ошибка отправки офлайн-прогресса",error:error); if error is URLError { return } }
         }
     }
 }

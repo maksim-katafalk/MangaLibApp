@@ -10,6 +10,7 @@ struct DownloadActivity:ActivityAttributes {
         let done:Int
         let total:Int
     }
+    static let sampleID = UUID(uuidString:"64429971-5AFB-4F60-9F17-87B217BA374A")!
     let batch:UUID
 }
 #if WIDGET
@@ -46,16 +47,23 @@ private struct TransferSummary:View {
             Brand(size:35)
             VStack(alignment:.leading,spacing:3) {
                 Text(info.title).font(.subheadline.weight(.semibold)).lineLimit(1).privacySensitive()
-                Text("\(info.percent)%  ·  Главы \(info.done) из \(info.total)")
+                Text(info.job == DownloadActivity.sampleID ? "Тест Live Activities" : "\(info.percent)%  ·  Главы \(info.done) из \(info.total)")
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }.frame(maxWidth:.infinity,alignment:.leading)
+            if info.job == DownloadActivity.sampleID {
+                ProgressRing(percent:info.percent)
+            } else {
             Link(destination:URL(string:"mangalibapp://stop/\(info.job.uuidString)")!) {
                 ProgressRing(percent:info.percent,stop:true).frame(width:44,height:44)
             }.accessibilityLabel("Подтвердить остановку в MangaLib")
+            }
         }.foregroundStyle(.white)
     }
 }
-@main struct MangaLibProgress:Widget {
+@main struct DownloadWidgets:WidgetBundle {
+    var body:some Widget { MangaLibProgress() }
+}
+struct MangaLibProgress:Widget {
     private let destination = URL(string:"mangalibapp://downloads")
     var body:some WidgetConfiguration {
         ActivityConfiguration(for:DownloadActivity.self) { context in
@@ -77,49 +85,221 @@ private struct TransferSummary:View {
     }
 }
 #else
-@MainActor final class IslandController {
+@MainActor final class IslandController:ObservableObject {
     static let shared = IslandController()
     typealias Live = Activity<DownloadActivity>
-    private var target:DownloadActivity.ContentState?
-    private var working = false
-    private var previous:DownloadActivity.ContentState?
-    private var last = Date.distantPast
-    func show(_ state:DownloadActivity.ContentState?) {
-        target = UserDefaults.standard.bool(forKey:"hideIsland") ? nil : state
-        guard !working else { return }
-        working = true
-        Task {
-            defer { working = false }
+    typealias State = DownloadActivity.ContentState
+    @Published private(set) var status = "Готово к проверке"
+    @Published private(set) var testing = false
+    @Published private(set) var activeJob = false
+    @Published private(set) var problem = false
+    private var current:Live?
+    private var previous:State?
+    private var wanted:State?
+    private var sample:State?
+    private var timer:Task<Void,Never>?
+    private var pump:Task<Void,Never>?
+    private var observe:Task<Void,Never>?
+    private var dismissed:UUID?
+    private var nextAttempt = Date.distantPast
+    private var updateAfter = Date.distantPast
+    private var enabled:Bool { !Privacy.isOn && !UserDefaults.standard.bool(forKey:"hideIsland") }
+    private var target:State? { enabled ? wanted ?? sample : nil }
+
+    // Inspect the installed package, which can differ from the original IPA.
+    private static let installationIssue:StaticString? = {
+        let app = Bundle.main
+        guard app.object(forInfoDictionaryKey:"NSSupportsLiveActivities") as? Bool == true else {
+            return "В установленном приложении отсутствует поддержка Live Activities"
+        }
+        guard let directory = app.builtInPlugInsURL,
+              let urls = try? FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil) else {
+            return "В установленном приложении нет расширений. При подписи сохраните PlugIns"
+        }
+        for ext in urls where ext.pathExtension == "appex" {
+            guard let data = try? Data(contentsOf:ext.appendingPathComponent("Info.plist")),
+                  let plist = try? PropertyListSerialization.propertyList(from:data,format:nil) as? [String:Any],
+                  let extensionInfo = plist["NSExtension"] as? [String:Any],
+                  extensionInfo["NSExtensionPointIdentifier"] as? String == "com.apple.widgetkit-extension" else { continue }
+            guard let appID = app.bundleIdentifier,let widgetID = plist["CFBundleIdentifier"] as? String,
+                  widgetID.hasPrefix(appID+".") else { return "Идентификатор виджета не соответствует приложению. Проверьте подпись расширения" }
+            guard let binary = plist["CFBundleExecutable"] as? String,
+                  FileManager.default.fileExists(atPath:ext.appendingPathComponent(binary).path) else {
+                return "В расширении виджета нет исполняемого файла"
+            }
+            return nil
+        }
+        return "Расширение WidgetKit отсутствует. При подписи сохраните MangaLibProgress.appex"
+    }()
+    private func report(_ label:StaticString,failed:Bool = false,error:Error? = nil) {
+        let message = String(describing:label)
+        guard message != status || error != nil else { return }
+        status = message
+        problem = failed || error != nil
+        EventLog.shared.write(.island,label,failed:failed,error:error)
+    }
+    func inspect() {
+        if !enabled { status = Privacy.isOn ? "Приватный режим" : "Выключено в приложении"; problem = false; return }
+        if let issue = Self.installationIssue { report(issue,failed:true) }
+        else if !ActivityAuthorizationInfo().areActivitiesEnabled { report("Live Activities недоступны. Проверьте разрешение в настройках iOS",failed:true) }
+        else if current == nil { report("Расширение на месте, iOS разрешает Live Activities") }
+    }
+    func beginTest() {
+        guard enabled, wanted == nil else { return }
+        nextAttempt = .distantPast; dismissed = nil
+        testing = true
+        sample = State(job:DownloadActivity.sampleID,title:"Проверка MangaLib",percent:65,done:0,total:1)
+        timer?.cancel()
+        timer = Task {
+            do { try await Task.sleep(for:.seconds(30)) } catch { return }
+            stopTest()
+        }
+        schedule()
+    }
+    private func removeSample() {
+        timer?.cancel()
+        timer = nil; sample = nil
+        if testing { testing = false }
+    }
+    func stopTest() { removeSample(); schedule() }
+    func show(_ state:State?) {
+        if state != nil || !enabled { removeSample() }
+        if wanted?.job != state?.job { nextAttempt = .distantPast; dismissed = nil }
+        wanted = state
+        let busy = state != nil
+        if busy != activeJob { activeJob = busy }
+        schedule()
+    }
+    func foreground() {
+        nextAttempt = .distantPast
+        DownloadQueue.shared.refreshProgress()
+        schedule()
+    }
+    private func schedule() {
+        guard pump == nil else { return }
+        pump = Task { @MainActor in
+            defer { pump = nil }
             while true {
-                let next = target
-                await apply(next)
-                if target == next { break }
+                let state = target
+                await apply(state)
+                if state == target { break }
             }
         }
     }
-    private func apply(_ value:DownloadActivity.ContentState?) async {
-        let state = ActivityAuthorizationInfo().areActivitiesEnabled ? value : nil
-        for activity in Live.activities where activity.attributes.batch != state?.job {
-            await activity.end(nil,dismissalPolicy:.immediate)
-        }
-        guard let state else { previous = nil; return }
-        let content = ActivityContent(state:state,staleDate:Date().addingTimeInterval(900))
-        if let current = Live.activities.first(where:{$0.attributes.batch == state.job}) {
-            if previous == state { return }
-            if previous?.done == state.done && previous?.total == state.total &&
-               Date().timeIntervalSince(last) < 0.9 {
-                try? await Task.sleep(for:.milliseconds(850))
-                guard state == target else { return }
+    private func attach(_ live:Live) {
+        current = live
+        observe?.cancel()
+        observe = Task {
+            for await phase in live.activityStateUpdates {
+                guard !Task.isCancelled,current?.id == live.id else { return }
+                if phase == .dismissed || phase == .ended {
+                    dismissed = live.attributes.batch
+                    current = nil; previous = nil
+                    if testing { removeSample() }
+                    report("Активность закрыта в iOS")
+                    return
+                }
             }
-            await current.update(content)
+        }
+    }
+    private func apply(_ value:State?) async {
+        let allowed = enabled && ActivityAuthorizationInfo().areActivitiesEnabled
+        let state = allowed ? value : nil
+        let id = state?.job
+        if let old = current,old.attributes.batch != id {
+            observe?.cancel(); current = nil; previous = nil
+            await old.end(nil,dismissalPolicy:.immediate)
+            if !problem && enabled { report("Активность завершена") }
+        }
+        // Recover a running download after an app relaunch and retire abandoned sessions.
+        if current == nil {
+            for live in Live.activities {
+                if live.attributes.batch == id && current == nil { attach(live) }
+                else { await live.end(nil,dismissalPolicy:.immediate) }
+            }
+        }
+        guard value == target else { return }
+        guard let state else {
+            if value != nil { inspect(); removeSample() }
+            return
+        }
+        guard dismissed != id else { return }
+        let isTest = state.job == DownloadActivity.sampleID
+        let content = ActivityContent(state:state,staleDate:Date().addingTimeInterval(isTest ? 30 : 900))
+        if let live = current {
+            guard previous != state else { return }
+            let delay = updateAfter.timeIntervalSinceNow
+            if delay > 0 && previous?.done == state.done {
+                try? await Task.sleep(for:.seconds(min(delay,1.0)))
+                guard target == state,current?.id == live.id else { return }
+            }
+            await live.update(content)
         } else {
-            guard previous?.job != state.job,UIApplication.shared.applicationState == .active,
-                  state == target, !Privacy.isOn else { return }
-            do { _ = try Live.request(attributes:DownloadActivity(batch:state.job),content:content,pushType:nil) }
-            catch { return }
+            guard UIApplication.shared.applicationState == .active else {
+                report("Запуск отложен до открытия приложения")
+                return
+            }
+            guard Date() >= nextAttempt else { return }
+            if let issue = Self.installationIssue { report(issue,failed:true); removeSample(); return }
+            do {
+                let live = try Live.request(attributes:DownloadActivity(batch:state.job),content:content,pushType:nil)
+                attach(live)
+                if isTest { report("iOS запустила тест. Сверните приложение и проверьте островок или экран блокировки") }
+                else { report("iOS запустила индикатор загрузки") }
+            } catch {
+                nextAttempt = Date().addingTimeInterval(10)
+                switch error as? ActivityAuthorizationError {
+                case .denied: report("Live Activities отключены в iOS",error:error)
+                case .unentitled: report("iOS отклонила разрешения. Проверьте подпись приложения и виджета",error:error)
+                case .targetMaximumExceeded, .globalMaximumExceeded: report("Достигнут лимит активных Live Activities",error:error)
+                case .attributesTooLarge: report("Слишком большой объём данных для Live Activity",error:error)
+                default: report("iOS не запустила Live Activity. Подробности в журнале событий",error:error)
+                }
+                removeSample()
+                return
+            }
         }
         previous = state
-        last = Date()
+        updateAfter = Date().addingTimeInterval(1)
+    }
+}
+
+struct IslandOptions:View {
+    @ObservedObject private var controller = IslandController.shared
+    @AppStorage("hideIsland") private var hidden = false
+    @AppStorage("privateReading") private var privacy = false
+    @AppStorage("accent") private var accent = Accent.standard
+    @Environment(\.scenePhase) private var phase
+    var body:some View {
+        List {
+            Section {
+                Toggle("Показывать загрузки",isOn:Binding(get:{!hidden},set:{ value in
+                    hidden = !value
+                    controller.show(nil)
+                    controller.foreground()
+                    controller.inspect()
+                })).disabled(privacy)
+            } footer: {
+                Text("Название и прогресс появятся на экране блокировки и на поддерживаемых iPhone в Dynamic Island. Начните загрузку в открытом приложении.")
+            }
+            Section {
+                Label(controller.status,systemImage:controller.problem ? "exclamationmark.triangle.fill" : "info.circle")
+                    .foregroundStyle(controller.problem ? Color.orange : Color.primary)
+                    .font(.subheadline)
+                Button {
+                    if controller.testing { controller.stopTest() } else { controller.beginTest() }
+                } label: {
+                    Label(controller.testing ? "Завершить проверку" : "Проверить на 30 секунд",systemImage:controller.testing ? "stop.circle" : "play.circle")
+                }.disabled(hidden || privacy || controller.activeJob)
+                Button("Настройки iOS",systemImage:"gear") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) }
+            } header: { Text("Проверка") } footer: {
+                Text(controller.activeJob ? "Проверка доступна после завершения загрузки." : "Для теста не требуется скачивать главы. После запуска сверните приложение. При ошибке откройте журнал внизу настроек.")
+            }
+        }
+        .navigationTitle("Dynamic Island").navigationBarTitleDisplayMode(.inline)
+        .toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
+        .onAppear { controller.inspect() }
+        .onChange(of:phase) { _,state in if state == .active && !controller.testing { controller.inspect() } }
     }
 }
 #endif
