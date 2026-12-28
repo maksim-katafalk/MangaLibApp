@@ -217,7 +217,7 @@ struct ReadingLayoutOptions:View {
                 Toggle("Переход к следующей главе",isOn:Binding(get:{!noAdvance},set:{noAdvance = !$0}))
                 Toggle("Свайп вниз к предыдущей главе",isOn:Binding(get:{!noBackSwipe},set:{noBackSwipe = !$0}))
             } footer: {
-                Text("Потяните вниз в начале первой страницы, чтобы вернуться к предыдущей главе. После последней страницы пролистайте ещё раз, чтобы открыть следующую.")
+                Text("Главы разделены чёрной страницей. В ленте прокручивайте её вверх или вниз. При горизонтальном чтении листайте в выбранную сторону или обратно.")
             }
             Section {
                 Toggle("Предзагрузка следующей главы",isOn:Binding(get:{!noPrefetch},set:{noPrefetch = !$0}))

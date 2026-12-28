@@ -486,26 +486,38 @@ struct Reader:View {
     @AppStorage("hideCredits") private var filter = false
     @StateObject private var writer = ProgressWriter()
     @StateObject private var meter = ReadingMeter()
-    @StateObject private var ahead = NextChapter()
+    @StateObject private var stream = ChapterStream()
     @AppStorage("reader.noPrefetch") private var noPrefetch = false
     @AppStorage("downloads.wifi") private var wifiOnly = false
     @AppStorage("reader.chapterArrows") private var arrows = false
-    @State private var interlude:ChapterBreak?
-    @State private var divider:ChapterBreak?
     @State private var returningToEnd = false
-    @State private var pendingPlace:Spot?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var writeback:Task<Void,Never>?
     @AppStorage("debug.readerTiming") private var showTiming = false
     @AppStorage("reader.noBackSwipe") private var noBackSwipe = false
     @State private var began:TimeInterval = 0
     @State private var timing:String?
     @State private var source = ""
     @State private var startedReading:Int?
-    @State private var completedFile:UUID?
-    @State private var openedFile:UUID?
+    @State private var completedFiles = Set<UUID>()
     @State private var canPrefetch = false
     @State private var edition:Edition?
-    @State private var leaves:[Leaf] = []
+    private var current:ReaderChapter? { stream.chapters.first{$0.edition.id == edition?.id} }
+    private var leaves:[Leaf] { current?.pages ?? [] }
+    private var chapters:[ReaderChapter] {
+        guard let edition else { return [] }
+        if !noAdvance && (mode != 0 || !noBackSwipe) { return stream.chapters }
+        return stream.chapters.filter { row in
+            if row.edition.order < edition.order { return mode != 0 || !noBackSwipe }
+            if row.edition.order > edition.order { return !noAdvance }
+            return true
+        }
+    }
+    private var before:Edition? {
+        guard mode != 0 || !noBackSwipe else { return nil }
+        return chapters.first?.edition.neighbor(-1,in:list)
+    }
+    private var after:Edition? { noAdvance ? nil : chapters.last?.edition.neighbor(1,in:list) }
+
     @State private var spot = Spot(0,1)
     @State private var lastRead:Spot?
     @State private var ready = false
@@ -531,10 +543,9 @@ struct Reader:View {
     @State private var confirm = false
     @State private var requestTarget:Edition?
     @State private var draft:Double?
-    @State private var hidden = Set<Int>()
-    @State private var revealing = false
+    private var hidden:Set<Int> { current?.hidden ?? [] }
+    private var revealing:Bool { current?.revealing ?? false }
     @State private var checkingFirst = false
-    @State private var scanned = Set<Int>()
     @State private var loading = false
     @State private var adding = false
     @State private var problem:String?
@@ -542,21 +553,41 @@ struct Reader:View {
     @State private var owner = 0
     @State private var offlineBaseline:Mark?
     @State private var alive = true
-    var visible:[Leaf] { revealing || !filter ? leaves : leaves.filter{!hidden.contains($0.page)} }
-    func persist() {
-        guard !incognito, owner == api.owner, let p = lastRead, let e = edition, p.item == e.id else { return }
+    var visible:[Leaf] { current?.visible(filter) ?? [] }
+    private func record(_ p:Spot,_ e:Edition) {
+        guard !incognito,!Privacy.isOn,owner == api.owner,p.item == e.id else { return }
         p.write(key)
         Visit(book:book,edition:e,page:p.page,date:Date()).record(owner)
+    }
+    func persist() {
+        writeback?.cancel()
+        guard !incognito, owner == api.owner, let p = lastRead, let e = edition, p.item == e.id else { return }
+        record(p,e)
         if offline { Task { await OfflineSync.shared.drain(api) } }
         else { writer.flush(api,book,$mark) }
     }
     func change(_ place:Spot,_ loaded:Bool) {
-        guard alive, edition?.id == place.item, let e = edition else { return }
-        if interlude != nil {
-            pendingPlace = loaded ? place : nil
-            spot = place
-            if loaded { finishTransition() }
-            return
+        guard alive,owner == api.owner,let chapter = stream.chapters.first(where:{$0.edition.id == place.item}) else { return }
+        let e = chapter.edition
+        if edition?.id != e.id {
+            // Scroll owns the position. Only rebind the UI and persistence here.
+            // Never replace PageCanvas, issue a jump, or replay the black card.
+            let backward = e.order < (edition?.order ?? e.order)
+            writeback?.cancel()
+            if let p = lastRead,!incognito { p.write(key) }
+            returningToEnd = backward
+            lastRead = nil
+            draft = nil
+            source = chapter.source
+            startedReading = nil
+            began = ProcessInfo.processInfo.systemUptime
+            timing = nil
+            problem = nil
+            offlineBaseline = Shelf.shared.entry(owner,e)?.baseline
+            edition = e
+            stream.trim(around:e.id)
+            let event:StaticString = backward ? "Прокрутка к предыдущей главе" : "Прокрутка к следующей главе"
+            EventLog.shared.write(.reader,event,code:mode)
         }
         ready = loaded
         if loaded && startedReading != e.id {
@@ -566,15 +597,20 @@ struct Reader:View {
             let event:StaticString = source == "Скачано" ? "Открытие с диска" : (source == "Предзагрузка" ? "Открытие из предзагрузки" : "Открытие из сети")
             EventLog.shared.write(.reader,event,duration:elapsed)
         }
-        if !loaded { meter.stop() }
+        if !loaded { meter.pause() }
         spot = place
         guard loaded, !incognito, owner == api.owner else { return }
         if phase == .active { meter.observe(owner,book.id,place) }
         let moved = lastRead?.page != place.page
         lastRead = place
         guard moved else { return }
-        place.write(key)
-        Visit(book:book,edition:e,page:place.page,date:Date()).record(owner)
+        // Avoid decoding and re-encoding 150 history rows on every scroll frame.
+        writeback?.cancel()
+        writeback = Task {
+            do { try await Task.sleep(for:.milliseconds(220)) } catch { return }
+            guard alive,let p = lastRead,p.item == e.id else { return }
+            record(p,e)
+        }
         guard e.inferred != true else { return }
         if offline { OfflineSync.shared.record(owner,book,e,place,offlineBaseline,leaves.count) }
         else {
@@ -582,51 +618,31 @@ struct Reader:View {
             if !adding { writer.offer(api,book,$mark,e,place,leaves.count) }
         }
     }
-    func reachedEnd(_ current:Edition) {
-        guard alive, !returningToEnd, interlude == nil, edition?.id == current.id, owner == api.owner, !incognito,
-              DownloadPolicy.autoDelete, let openedFile else { return }
-        completedFile = openedFile
+    func reachedEnd(_ e:Edition) {
+        guard alive,!returningToEnd,edition?.id == e.id,owner == api.owner,!incognito,
+              DownloadPolicy.autoDelete,let id = current?.file else { return }
+        // Keep local pages available for a reverse swipe until the reader closes.
+        completedFiles.insert(id)
     }
-    func removeFinishedCopy() {
-        defer { completedFile = nil; openedFile = nil }
-        guard let id = completedFile, !incognito, owner == api.owner, DownloadPolicy.autoDelete,
-              let e = edition, Shelf.shared.entry(owner,e)?.id == id else { return }
-        Shelf.shared.remove([id],owner:owner)
-    }
-    func finishTransition() {
-        guard interlude != nil else { return }
-        withAnimation(reduceMotion ? nil : .easeOut(duration:0.17)) { interlude = nil }
-        if let position = pendingPlace {
-            pendingPlace = nil
-            change(position,true)
-        }
+    func removeFinishedCopies() {
+        guard !completedFiles.isEmpty,!incognito,owner == api.owner,DownloadPolicy.autoDelete else { return }
+        Shelf.shared.remove(completedFiles,owner:owner)
+        completedFiles.removeAll()
     }
     func open(_ choice:Edition,_ from:Spot? = nil) {
-        guard !loading, !adding, interlude == nil else { return }
+        guard !loading,!adding else { return }
+        let backwards = choice.order < (edition?.order ?? choice.order)
+        returningToEnd = backwards
         began = ProcessInfo.processInfo.systemUptime
         timing = nil
-        pendingPlace = nil
-        if let old = edition, old.id != choice.id {
-            returningToEnd = choice.order < old.order
-            interlude = ChapterBreak(old:old,new:choice)
-            let event:StaticString = returningToEnd ? "К предыдущей главе · режим" : "К следующей главе · режим"
-            EventLog.shared.write(.reader,event,code:mode)
-        }
-        let backwards = returningToEnd
-        offlineBaseline = nil
         meter.stop()
         persist()
-        removeFinishedCopy()
+        stream.reset()
         startedReading = nil
-        let prepared = ahead.take(choice)
         lastRead = nil
-        divider = choice.neighbor(1,in:list).map{ChapterBreak(old:choice,new:$0)}
+        offlineBaseline = nil
         edition = choice
-        leaves = []
-        hidden = []
-        scanned = []
         checkingFirst = false
-        revealing = false
         ready = false
         draft = nil
         problem = nil
@@ -636,20 +652,45 @@ struct Reader:View {
         fetch = Task {
             defer { loading = false }
             do {
-                let pages:[Leaf]
-                if let job = Shelf.shared.entry(owner,choice), job.complete { prepared?.cancel(); source = "Скачано"; pages = job.local; openedFile = job.id; offlineBaseline = job.baseline }
-                else if offline { throw Problem("Эта глава не загружена.") }
-                else if let prepared, let cached = try? await prepared.value { source = "Предзагрузка"; pages = cached }
-                else { try Task.checkCancellation(); source = "Запрос"; pages = try await api.pages(book,choice) }
+                var chunk:ReaderChapter
+                if let job = Shelf.shared.entry(owner,choice),job.complete {
+                    chunk = ReaderChapter(edition:choice,pages:job.local,file:job.id,source:"Скачано")
+                    offlineBaseline = job.baseline
+                } else {
+                    if offline { throw Problem("Эта глава не загружена.") }
+                    chunk = ReaderChapter(edition:choice,pages:try await api.pages(book,choice))
+                }
                 try Task.checkCancellation()
                 guard owner == api.owner else { throw Problem("Профиль изменился. Откройте главу заново.") }
-                guard !pages.isEmpty else { throw Problem("Нет страниц") }
-                spot = Spot.landing(choice.id,pages:pages,backward:backwards,initial:position)
-                let first = PageRules.index(pages,at:spot.page)
-                checkingFirst = filter && pages.count > 1 && (first < 3 || first >= pages.count-3)
-                leaves = pages
-            } catch { finishTransition(); EventLog.shared.write(.reader,"Не удалось открыть главу",error:error); problem = api.explain(error) }
+                guard !chunk.pages.isEmpty else { throw Problem("Нет страниц") }
+                source = chunk.source
+                spot = Spot.landing(choice.id,pages:chunk.pages,backward:backwards,initial:position)
+                let first = PageRules.index(chunk.pages,at:spot.page)
+                checkingFirst = filter && chunk.pages.count > 1 && (first < 3 || first >= chunk.pages.count-3)
+                stream.chapters = [chunk]
+            } catch {
+                if Task.isCancelled { return }
+                EventLog.shared.write(.reader,"Не удалось открыть главу",error:error)
+                problem = api.explain(error)
+            }
         }
+    }
+    func needsConfirmation(_ current:Edition,_ target:Edition) -> Bool {
+        skipsChapters(current,target) || (!start.automatic && target.translatorID != current.translatorID)
+    }
+    func requestEdge(_ target:Edition,_ tapped:Bool) {
+        guard alive,owner == api.owner,requestTarget == nil else { return }
+        let edge:Edition?
+        if target.id == before?.id { edge = chapters.first?.edition }
+        else if target.id == after?.id { edge = chapters.last?.edition }
+        else { return }
+        guard let edge else { return }
+        if needsConfirmation(edge,target) {
+            stream.hints[target.id] = "Коснитесь для подтверждения перехода."
+            if tapped { requestTarget = target }
+            return
+        }
+        stream.extend(api,book,from:edge,to:target,owner:owner,offline:offline,filter:filter,speculative:false)
     }
     func skipsChapters(_ current:Edition,_ target:Edition) -> Bool {
         let lower = min(current.order,target.order)
@@ -657,8 +698,8 @@ struct Reader:View {
         return start.orders.contains { $0 > lower && $0 < upper }
     }
     func navigate(_ target:Edition) {
-        guard interlude == nil, !loading, !adding else { return }
-        if let current = edition, skipsChapters(current,target) || (!start.automatic && target.translatorID != current.translatorID) {
+        guard !loading, !adding else { return }
+        if let current = edition,needsConfirmation(current,target) {
             requestTarget = target
         } else { open(target) }
     }
@@ -670,7 +711,7 @@ struct Reader:View {
             defer { adding = false }
             do {
                 mark = try await api.create(book,edition:e,page:page,folder:folder)
-                if let lastRead { writer.offer(api,book,$mark,e,lastRead,leaves.count) }
+                if let lastRead,let active = edition,lastRead.item == active.id { writer.offer(api,book,$mark,active,lastRead,leaves.count) }
             } catch { EventLog.shared.write(.sync,"Не удалось добавить закладку",error:error); problem = api.explain(error) }
         }
     }
@@ -679,17 +720,9 @@ struct Reader:View {
             readerSurface
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { header }
-                .toolbar((bars || (leaves.isEmpty && interlude == nil)) ? .visible : .hidden,for:.navigationBar)
+                .toolbar((bars || leaves.isEmpty) ? .visible : .hidden,for:.navigationBar)
                 .toolbarBackground(.hidden,for:.navigationBar)
         }.tint(Accent.color(accent))
-        .task(id:interlude?.new.id) {
-            guard let target = interlude?.new.id else { return }
-            // If image decoding fails, expose the page retry button.
-            do { try await Task.sleep(for:.seconds(5)) } catch { return }
-            guard interlude?.new.id == target else { return }
-            EventLog.shared.write(.reader,"Долгое ожидание первого кадра",failed:true)
-            finishTransition()
-        }
         .overlay(alignment:.topTrailing) {
             if showTiming,let timing {
                 Text(timing).font(.caption.monospacedDigit()).foregroundStyle(.white)
@@ -698,7 +731,7 @@ struct Reader:View {
             }
         }
         .overlay(alignment:.bottom) {
-            if interlude == nil && counter && !bars && !leaves.isEmpty {
+            if counter && !bars && !leaves.isEmpty {
                 Text("\(spot.page) / \(leaves.last?.page ?? leaves.count)")
                     .font(.caption.monospacedDigit().bold()).foregroundStyle(.white)
                     .padding(.horizontal,12).padding(.vertical,6).background(.black.opacity(0.7),in:Capsule())
@@ -717,45 +750,47 @@ struct Reader:View {
         .statusBarHidden(!bars && !leaves.isEmpty)
         .onAppear { SyncStore.shared.reading = true; alive = true; keepAwake(awake && phase == .active); if edition == nil { bars = !startHidden; owner = api.owner; open(start.edition,start.spot) } }
         .onReceive(Shelf.shared.$wireless.removeDuplicates()) { canPrefetch = $0 }
-        .task(id:"\(startedReading ?? -1).\(incognito).\(noPrefetch).\(phase == .active).\(wifiOnly && !canPrefetch).\(api.owner)",priority:.utility) {
-            guard !offline, !incognito, !noPrefetch, phase == .active, !wifiOnly || canPrefetch,
-                  let e = edition, startedReading == e.id, owner == api.owner,
-                  let next = e.neighbor(1,in:list), !skipsChapters(e,next), Shelf.shared.entry(owner,next) == nil else {
-                ahead.cancel()
-                return
-            }
-            await ahead.prepare(api,book,next,owner)
+        .task(id:"\(startedReading ?? -1).\(incognito).\(noAdvance).\(noPrefetch).\(phase == .active).\(wifiOnly && !canPrefetch).\(api.owner)",priority:.utility) {
+            stream.stopWarming()
+            guard !noAdvance,phase == .active,let e = edition,startedReading == e.id,owner == api.owner,
+                  let next = after,chapters.last?.edition.id == e.id,!needsConfirmation(e,next) else { return }
+            let local = Shelf.shared.entry(owner,next)?.complete == true
+            guard !incognito,local || (!offline && !noPrefetch && (!wifiOnly || canPrefetch)) else { return }
+            stream.extend(api,book,from:e,to:next,owner:owner,offline:offline,filter:filter,speculative:true)
         }
         .task(id:api.network.revision,priority:.utility) {
             guard !incognito,api.online == true,let url = book.cover else { return }
             await CoverCache.shared.warm([url],maxRequests:1,wifi:DownloadPolicy.wifiOnly)
         }
-        .task(id:leaves.first?.id) {
-            if let first = leaves.first, !first.url.isFileURL {
+        .task(id:current?.token) {
+            if let first = leaves.first,!first.url.isFileURL {
                 await PageBytes.warm(leaves,from:spot.page)
             }
         }
-        .task(id:"\(leaves.first?.id ?? 0).\(filter)") {
-            guard filter, leaves.count > 1 else {
-                hidden = []; scanned = []; checkingFirst = false; return
+        .task(id:"\(edition?.id ?? 0).\(leaves.first?.id ?? 0).\(filter)") {
+            guard let chapter = current,filter,chapter.pages.count > 1 else {
+                checkingFirst = false
+                return
             }
-            let pages = leaves
-            let current = PageRules.index(pages,at:spot.page)
+            let pages = chapter.pages
+            let pivot = PageRules.index(pages,at:spot.page)
             let edges = pages.indices.filter { $0 < 3 || $0 >= pages.count - 3 }
             let endFirst = returningToEnd && checkingFirst
-            let sequence = endFirst ? Array(edges.reversed()) : (edges.contains(current) ? [current] : []) + edges.filter{$0 != current}
+            let sequence = endFirst ? Array(edges.reversed()) : (edges.contains(pivot) ? [pivot] : []) + edges.filter{$0 != pivot}
             for i in sequence {
                 guard !Task.isCancelled else { return }
                 let leaf = pages[i]
-                if scanned.contains(leaf.page) { continue }
+                if chapter.scanned.contains(leaf.page) { continue }
                 let match = await PageBytes.credit(leaf)
-                guard !Task.isCancelled, pages.first?.id == leaves.first?.id, filter else { return }
-                scanned.insert(leaf.page)
-                if match && hidden.count < pages.count-1 { hidden.insert(leaf.page) }
+                guard !Task.isCancelled,chapter.token == current?.token,filter else { return }
+                stream.update(chapter.edition.id) { row in
+                    row.scanned.insert(leaf.page)
+                    if match && row.hidden.count < pages.count-1 { row.hidden.insert(leaf.page) }
+                }
                 if checkingFirst {
                     if endFirst,let last = visible.last {
                         spot = Spot(spot.item,last.page,last.id,1)
-                        if !scanned.contains(last.page) && pages.suffix(3).contains(where:{$0.page == last.page}) { continue }
+                        if current?.scanned.contains(last.page) == false && pages.suffix(3).contains(where:{$0.page == last.page}) { continue }
                     }
                     checkingFirst = false
                 }
@@ -778,9 +813,9 @@ struct Reader:View {
             meter.stop()
             alive = false
             fetch?.cancel()
-            ahead.cancel()
+            stream.cancel()
             persist()
-            removeFinishedCopy()
+            removeFinishedCopies()
             SyncStore.shared.reading = false
             SyncStore.shared.run(api)
             if incognito { Task { await PageBytes.shared.releaseMemory() } }
@@ -800,35 +835,29 @@ struct Reader:View {
     }
     @ViewBuilder private var readerSurface:some View {
         ZStack {
-            Color(uiColor:interlude != nil ? .black : PaperColor.resolve(paper)).ignoresSafeArea()
-            if let e = edition, !leaves.isEmpty, !checkingFirst {
-                PageCanvas(leaves:visible,mode:mode,start:spot,jump:jump,
-                           background:PaperColor.resolve(paper),gap:mode == 0 ? CGFloat(min(16,max(0,gap))) : 0,
-                           divider:noAdvance ? nil : divider,
-                           tapEdges:edges,allowDown:!noBackSwipe,revision:api.online == true ? api.network.revision : 0,changed:change,reachedEnd:{reachedEnd(e)},tap:{bars.toggle()},next:{
-                    if !noAdvance, edition?.id == e.id, requestTarget == nil, let next = divider?.new { navigate(next) }
-                },previous:{
-                    if (!noBackSwipe || mode != 0), edition?.id == e.id, requestTarget == nil, let previous = e.neighbor(-1,in:list) { navigate(previous) }
-                })
-                .id("\(e.id)-\(mode)").ignoresSafeArea()
-                .allowsHitTesting(interlude == nil).accessibilityHidden(interlude != nil)
+            Color(uiColor:PaperColor.resolve(paper)).ignoresSafeArea()
+            if !leaves.isEmpty,!checkingFirst {
+                PageCanvas(chapters:chapters,before:before,after:after,filter:filter,hints:stream.hints,
+                           mode:mode,start:spot,jump:jump,background:PaperColor.resolve(paper),
+                           gap:mode == 0 ? CGFloat(min(16,max(0,gap))) : 0,
+                           tapEdges:edges,allowDown:!noBackSwipe,revision:api.online == true ? api.network.revision : 0,
+                           changed:change,reachedEnd:reachedEnd,tap:{bars.toggle()},request:requestEdge)
+                    .id(mode).ignoresSafeArea()
             }
-            if interlude == nil && (loading || checkingFirst) { ProgressView().padding(20).background(.regularMaterial,in:Capsule()) }
+            if loading || checkingFirst { ProgressView().padding(20).background(.regularMaterial,in:Capsule()) }
             if leaves.isEmpty && !loading, let e = edition {
                 VStack(spacing:18) {
                     Text(problem ?? "Нет страниц").multilineTextAlignment(.center)
                     Button("Повторить") { open(e,spot.item == e.id ? spot : nil) }
                 }.padding()
             }
-            if let pause = interlude {
-                BreakScreen(pause:pause).ignoresSafeArea()
-                    .transition(reduceMotion ? .identity : .asymmetric(insertion:.identity,removal:.opacity))
-                    .accessibilityHidden(true).zIndex(1)
-            }
-            if bars || (leaves.isEmpty && interlude == nil) { controls.zIndex(2) }
+            if bars || leaves.isEmpty { controls.zIndex(2) }
         }
     }
 
+    private func setRevealing(_ value:Bool) {
+        stream.update(spot.item) { $0.revealing = value }
+    }
     @ToolbarContentBuilder private var header:some ToolbarContent {
         ToolbarItem(placement:.cancellationAction) {
             Button { dismiss() } label: { Image(systemName:"xmark") }.accessibilityLabel("Закрыть читалку")
@@ -852,21 +881,21 @@ struct Reader:View {
                 Toggle("Скрывать рекламу · бета",isOn:$filter)
                 if filter && leaves.count > 1 {
                     if hidden.contains(spot.page) {
-                        Button("Оставить эту страницу") { hidden.remove(spot.page) }
+                        Button("Оставить эту страницу") { stream.update(spot.item) { row in row.hidden.remove(spot.page) } }
                     } else if hidden.count < leaves.count-1 {
-                        Button("Скрыть эту страницу") { hidden.insert(spot.page); revealing = false }
+                        Button("Скрыть эту страницу") { stream.update(spot.item) { row in row.hidden.insert(spot.page); row.revealing = false } }
                     }
                 }
-                if filter && !hidden.isEmpty { Toggle("Показать скрытые (\(hidden.count))",isOn:$revealing) }
+                if filter && !hidden.isEmpty { Toggle("Показать скрытые (\(hidden.count))",isOn:Binding(get:{revealing},set:setRevealing)) }
             } label: { Image(systemName:"slider.horizontal.3") }.accessibilityLabel("Настройки чтения")
             if incognito { Image(systemName:"eye.slash.fill") }
             else if edition?.inferred == true { Image(systemName:"iphone").accessibilityLabel("Позиция только на устройстве") }
             else if offline { Image(systemName:"arrow.down.circle.fill") }
-            else if writer.working || adding { ProgressView() }
+            else if adding { ProgressView() }
             else if let e = edition, let old = mark {
                 let matches = old.item == e.id && old.page == spot.page
-                Button { confirm = true } label: { Image(systemName:matches ? "bookmark.fill" : "bookmark") }
-                    .accessibilityLabel("Сохранить на сайте").disabled(!ready || matches)
+                Button { confirm = true } label: { Image(systemName:"bookmark.fill") }
+                    .accessibilityLabel(matches ? "Позиция сохранена" : "Сохранить на сайте").disabled(!ready || matches)
             } else if let e = edition, api.user != nil {
                 Menu {
                     Section("Добавить в папку MangaLib") {
@@ -898,7 +927,7 @@ struct Reader:View {
                 .foregroundStyle(Accent.color(accent)).fixedSize()
             if arrows { chapterButton(e,mode == 2 ? -1 : 1) }
         }.padding(.horizontal,arrows ? 6 : 16)
-            .background(.regularMaterial,in:Capsule()).padding(.horizontal,16).padding(.bottom,5).disabled(adding || interlude != nil)
+            .background(.regularMaterial,in:Capsule()).padding(.horizontal,16).padding(.bottom,5).disabled(adding)
     }
     private func chapterButton(_ e:Edition,_ delta:Int) -> some View {
         let target = e.neighbor(delta,in:list)
@@ -915,7 +944,7 @@ struct Reader:View {
             }
             Spacer()
             if filter, !hidden.isEmpty {
-                Button(revealing ? "Скрыть снова" : "Скрыто страниц · \(hidden.count)   Показать") { revealing.toggle() }.font(.caption).buttonStyle(.bordered)
+                Button(revealing ? "Скрыть снова" : "Скрыто страниц · \(hidden.count)   Показать") { setRevealing(!revealing) }.font(.caption).buttonStyle(.bordered)
             }
             if let e = edition, !leaves.isEmpty { footer(e) }
         }

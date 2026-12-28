@@ -78,6 +78,7 @@ private final class LeafView:UIView {
         if !Privacy.isOn,let image = Artwork.opening.object(forKey:source as NSURL) {
             picture.image = image
             spinner.stopAnimating()
+            onLoad?()
             return
         }
         spinner.startAnimating()
@@ -110,35 +111,31 @@ private final class LeafView:UIView {
     }
 }
 
-struct ChapterBreak:Equatable {
-    let old:Edition
-    let new:Edition
-    var backward:Bool { old.order > new.order }
-}
-
-// Same view and layout while scrolling and while the next strip prepares its first frame.
 final class ChapterCard:UIView {
     private let title = UILabel()
     var proceed:(()->Void)?
-    var info:ChapterBreak? {
-        didSet {
-            guard info != oldValue,let info else { return }
-            let body = NSMutableAttributedString(string:"")
-            func part(_ text:String,_ heading:Bool) {
-                body.append(NSAttributedString(string:text,attributes:[
-                    .font:UIFont.preferredFont(forTextStyle:heading ? .headline : .body),
-                    .foregroundColor:heading ? UIColor.white : UIColor(white:0.72,alpha:1)
-                ]))
-            }
-            part(info.backward ? "Текущая глава\n" : "Прочитано\n",true)
-            part(info.old.lineTitle+"\n\n",false)
-            part(info.backward ? "Предыдущая глава\n" : "Следующая глава\n",true)
-            part(info.new.lineTitle,false)
-            if info.new.translatorID != info.old.translatorID { part("\n"+info.new.displayTeam,false) }
-            title.attributedText = body
-            accessibilityLabel = body.string
-            setNeedsLayout()
+    private var info:ChapterBreak?
+    private var hint:String?
+    func configure(_ info:ChapterBreak,hint:String?) {
+        guard self.info != info || self.hint != hint else { return }
+        self.info = info
+        self.hint = hint
+        let body = NSMutableAttributedString(string:"")
+        func part(_ text:String,_ heading:Bool) {
+            body.append(NSAttributedString(string:text,attributes:[
+                .font:UIFont.preferredFont(forTextStyle:heading ? .headline : .body),
+                .foregroundColor:heading ? UIColor.white : UIColor(white:0.72,alpha:1)
+            ]))
         }
+        part("Прочитано\n",true)
+        part(info.old.lineTitle+"\n\n",false)
+        part("Следующая глава\n",true)
+        part(info.new.lineTitle,false)
+        if info.new.translatorID != info.old.translatorID { part("\n"+info.new.displayTeam,false) }
+        if let hint { part("\n\n"+hint,false) }
+        title.attributedText = body
+        accessibilityLabel = body.string
+        setNeedsLayout()
     }
     override init(frame:CGRect) {
         super.init(frame:frame)
@@ -160,292 +157,291 @@ final class ChapterCard:UIView {
         title.frame = CGRect(x:(bounds.width-width)/2,y:(bounds.height-height)/2,width:width,height:height).integral
     }
 }
-struct BreakScreen:UIViewRepresentable {
-    let pause:ChapterBreak
-    func makeUIView(context:Context) -> ChapterCard { ChapterCard(frame:.zero) }
-    func updateUIView(_ ui:ChapterCard,context:Context) { ui.info = pause }
-}
 
+// The identity of this scroll view is tied to the reading direction, never to the
+// current chapter. Chapters and black cards are peers in the same coordinate space.
 struct PageCanvas:UIViewRepresentable {
-    let leaves:[Leaf]
+    let chapters:[ReaderChapter]
+    let before:Edition?
+    let after:Edition?
+    let filter:Bool
+    let hints:[Int:String]
     let mode:Int
     let start:Spot
     let jump:Int
     let background:UIColor
     let gap:CGFloat
-    let divider:ChapterBreak?
     let tapEdges:Bool
     let allowDown:Bool
     let revision:Int
     let changed:(Spot,Bool)->Void
-    let reachedEnd:()->Void
+    let reachedEnd:(Edition)->Void
     let tap:()->Void
-    let next:()->Void
-    let previous:()->Void
+    let request:(Edition,Bool)->Void
+
     func makeUIView(context:Context) -> PageStrip { PageStrip(self) }
-    func updateUIView(_ ui:PageStrip,context:Context) {
-        let moved = ui.model.jump != jump
-        let retry = ui.model.revision != revision && revision > 0
-        let resized = ui.model.gap != gap || ui.model.divider != divider || ui.model.leaves.map(\.id) != leaves.map(\.id)
-        if resized && !moved && ui.inMotion {
-            ui.deferred = self
-            return
-        }
-        ui.deferred = nil
-        ui.model = self
-        ui.backgroundColor = background
-        if resized { ui.rebuild() }
-        else if retry { ui.retryMissing() }
-        if moved { ui.move(start) }
-    }
+    func updateUIView(_ ui:PageStrip,context:Context) { ui.apply(self) }
     static func dismantleUIView(_ ui:PageStrip,coordinator:()) { ui.clear() }
+    var signature:[ReaderChapter.Signature] { chapters.map{$0.signature(filter)} }
 }
 
 final class PageStrip:UIScrollView,UIScrollViewDelegate {
-    var model:PageCanvas
-    private let card = ChapterCard(frame:.zero)
-    private var beganOnCard = false
-    private var restoreCard = false
-    var deferred:PageCanvas?
-    var inMotion:Bool { isDragging || isDecelerating }
-    private var onCard:Bool {
-        guard model.divider != nil,!card.isHidden else { return false }
-        return model.mode == 0 ? bounds.minY >= card.frame.minY-1 : abs(bounds.midX-card.frame.midX) < 1
-    }
-    private var boxes:[CGRect] = []
-    private var active:[Int:LeafView] = [:]
-    private var size = CGSize.zero
-    private var last:Spot
+    private var model:PageCanvas
+    private var lane:ReadingLane?
+    private var dirty = true
+    private var jumpTo:Spot?
+    private var deferred:PageCanvas?
+    private var active:[ReadingLane.Key:LeafView] = [:]
+    private var cards:[ReadingLane.Key:ChapterCard] = [:]
+    private var last:Spot?
     private var lastReady:Bool?
-    private var beganAtStart = false
-    private var sentEnd = false
+    private var lastEnd:Int?
+    private var requested = Set<Int>()
+    private var rendered:ClosedRange<Int>?
     private var layingOut = false
+    private var animatingTap = false
+    private var moving:Bool { isDragging || isDecelerating || animatingTap }
+    private var vertical:Bool { model.mode == 0 }
+    private var closed = false
+
     init(_ input:PageCanvas) {
         model = input
-        last = input.start
+        jumpTo = input.start
         super.init(frame:.zero)
         backgroundColor = input.background
         contentInsetAdjustmentBehavior = .never
         showsHorizontalScrollIndicator = false
         showsVerticalScrollIndicator = false
-        isPagingEnabled = model.mode != 0
-        alwaysBounceVertical = model.mode == 0
+        isPagingEnabled = !vertical
+        alwaysBounceVertical = vertical
+        alwaysBounceHorizontal = !vertical
         semanticContentAttribute = .forceLeftToRight
-        if model.mode != 0 {
+        if !vertical {
             decelerationRate = .fast
             let down = UISwipeGestureRecognizer(target:self,action:#selector(backSwipe))
             down.direction = .down
             addGestureRecognizer(down)
         }
-        card.isHidden = true
-        card.proceed = { [weak self] in self?.model.next() }
-        addSubview(card)
-        isDirectionalLockEnabled = model.mode != 0
-        alwaysBounceHorizontal = model.mode != 0
+        isDirectionalLockEnabled = !vertical
         delegate = self
-        let gesture = UITapGestureRecognizer(target:self,action:#selector(tapped(_:)))
-        addGestureRecognizer(gesture)
+        addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(tapped(_:))))
     }
     required init?(coder:NSCoder) { fatalError() }
+
+    func apply(_ input:PageCanvas,settled:Bool = false) {
+        guard !closed else { return }
+        let jump = input.jump != model.jump
+        let retry = input.revision != model.revision && input.revision > 0
+        let old = model.signature, fresh = input.signature
+        let resize = model.gap != input.gap || model.before != input.before || model.after != input.after || old != fresh
+        // Appending at the physical end cannot move a visible pixel. Prepending,
+        // OCR removals and RTL insertions must wait until UIKit releases the drag.
+        let appendOnly = input.mode != 2 && model.gap == input.gap && model.before == input.before &&
+            fresh.count > old.count && fresh.starts(with:old) && model.after == input.chapters[old.count].edition
+        if resize && !jump && moving && !settled && !appendOnly {
+            deferred = input
+            return
+        }
+        let updateCards = model.hints != input.hints
+        deferred = nil
+        model = input
+        if backgroundColor != input.background { backgroundColor = input.background }
+        if resize { dirty = true }
+        if jump { jumpTo = input.start; last = nil; animatingTap = false }
+        if retry {
+            requested.removeAll()
+            for page in active.values where page.picture.image == nil && page.source?.isFileURL == false {
+                page.fetch()
+            }
+        }
+        if resize || jump || retry || updateCards {
+            rendered = nil
+            setNeedsLayout()
+        }
+    }
+
+    private func missing(_ info:ChapterBreak) -> Edition? {
+        if model.before?.id == info.old.id { return info.old }
+        if model.after?.id == info.new.id { return info.new }
+        return nil
+    }
+    private func seek(_ target:CGPoint) {
+        guard let lane else { return }
+        let point = lane.clamp(target)
+        guard point != contentOffset else { return }
+        animatingTap = !UIAccessibility.isReduceMotionEnabled
+        setContentOffset(point,animated:animatingTap)
+    }
     @objc private func backSwipe() {
-        if model.allowDown,let first = boxes.first, abs(bounds.minX-first.minX) <= 1, active[0]?.picture.image != nil {
-            model.previous()
+        guard model.allowDown,let lane,!lane.cells.isEmpty else { return }
+        let i = lane.index(bounds.midX)
+        guard i > 0,case .page = lane.cells[i].content,
+              case .boundary = lane.cells[i-1].content else { return }
+        seek(lane.cells[i-1].frame.origin)
+    }
+    private func activate(_ info:ChapterBreak,back:Bool) {
+        guard let lane,let i = lane.indices[.boundary(info.old.id,info.new.id)] else { return }
+        let j = back ? i-1 : i+1
+        guard lane.cells.indices.contains(j) else {
+            if let target = missing(info) { model.request(target,true) }
+            return
         }
+        let frame = lane.cells[j].frame
+        var point = frame.origin
+        if vertical && back { point.y = max(point.y,frame.maxY-bounds.height) }
+        seek(point)
     }
-    func retryMissing() {
-        for page in active.values where page.picture.image == nil && page.source?.isFileURL == false { page.fetch() }
-    }
-    @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+    @objc private func tapped(_ gesture:UITapGestureRecognizer) {
         let pt = gesture.location(in:self)
-        guard !(hitTest(pt,with:nil) is UIControl),bounds.width > 0 else { return }
-        if onCard {
-            let x = pt.x-bounds.minX
-            if model.tapEdges && (model.mode == 2 ? x > bounds.width*0.75 : x < bounds.width*0.25) {
-                setContentOffset(endOfPages,animated:true)
-            } else { model.next() }
-            return
-        }
+        guard let lane,!lane.cells.isEmpty,!(hitTest(pt,with:nil) is UIControl),bounds.width > 0 else { return }
         let edge = ReaderEdges.step(Double((pt.x-bounds.minX)/bounds.width))
+        let cell = lane.cells[lane.index(vertical ? pt.y : pt.x)]
+        if case let .boundary(info) = cell.content {
+            let reverse = model.tapEdges && edge != 0 ? (model.mode == 2 ? edge > 0 : edge < 0) : model.start.item == info.new.id
+            activate(info,back:reverse)
+            return
+        }
         guard model.tapEdges,edge != 0 else { model.tap(); return }
-        if model.mode == 0 {
-            let y = bounds.minY + CGFloat(edge)*bounds.height*0.86
-            setContentOffset(CGPoint(x:0,y:max(0,min(y,contentSize.height-bounds.height))),animated:true)
+        if vertical {
+            seek(CGPoint(x:0,y:bounds.minY+CGFloat(edge)*bounds.height*0.86))
         } else {
-            // Physical left/right coordinates already follow the RTL layout.
-            let x = ((bounds.minX/bounds.width).rounded()+CGFloat(edge))*bounds.width
-            setContentOffset(CGPoint(x:max(0,min(x,contentSize.width-bounds.width)),y:0),animated:true)
+            seek(CGPoint(x:((bounds.minX/bounds.width).rounded()+CGFloat(edge))*bounds.width,y:0))
         }
     }
-    func scrollViewWillBeginDragging(_ scrollView:UIScrollView) {
-        beganOnCard = onCard
-        guard let first = boxes.first else { beganAtStart = false; return }
-        beganAtStart = abs(bounds.minX-first.minX) <= 1 && bounds.minY <= 1 && active[0]?.picture.image != nil
-    }
-    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        defer { beganAtStart = false }
-        let drag = panGestureRecognizer.translation(in:self)
-        if PageRules.back(mode:model.mode,atStart:beganAtStart,dx:Double(drag.x),dy:Double(drag.y)) {
-            model.previous()
-            return
-        }
-        if beganOnCard,PageRules.turn(mode:model.mode,dx:Double(drag.x),dy:Double(drag.y)) {
-            model.next()
-            return
-        }
+    func scrollViewWillBeginDragging(_ scrollView:UIScrollView) { animatingTap = false }
+    func scrollViewDidEndDragging(_ scrollView:UIScrollView,willDecelerate decelerate:Bool) {
         if !decelerate { settle() }
     }
-    private var endOfPages:CGPoint {
-        guard let last = boxes.last else { return .zero }
-        return CGPoint(x:last.minX,y:max(0,last.maxY-bounds.height))
-    }
-    func scrollViewWillEndDragging(_ scrollView:UIScrollView,withVelocity velocity:CGPoint,targetContentOffset:UnsafeMutablePointer<CGPoint>) {
-        guard model.mode == 0,!card.isHidden else { return }
-        if beganOnCard {
-            if velocity.y >= 0 && bounds.minY >= card.frame.minY-1 {
-                targetContentOffset.pointee.y = card.frame.minY
-            }
-            return
-        }
-        let end = endOfPages.y
-        if bounds.minY < end-1 {
-            targetContentOffset.pointee.y = min(end,targetContentOffset.pointee.y)
-        } else if targetContentOffset.pointee.y > end && (velocity.y > 0.12 || bounds.minY > end+36) {
-            targetContentOffset.pointee.y = card.frame.minY
-        }
-    }
     func scrollViewDidEndDecelerating(_ scrollView:UIScrollView) { settle() }
-    func scrollViewDidEndScrollingAnimation(_ scrollView:UIScrollView) { settle() }
+    func scrollViewDidEndScrollingAnimation(_ scrollView:UIScrollView) { animatingTap = false; settle() }
     private func settle() {
-        setNeedsLayout()
-        if let deferred {
-            let keepCard = onCard
-            self.deferred = nil
-            model = deferred
-            rebuild()
-            layoutIfNeeded()
-            if keepCard && !card.isHidden { setContentOffset(card.frame.origin,animated:false) }
-        }
-    }
-    func rebuild() {
-        restoreCard = onCard
-        size = .zero
-        boxes = []
-        lastReady = nil
+        if let deferred { apply(deferred,settled:true) }
         setNeedsLayout()
     }
     func clear() {
+        closed = true
+        delegate = nil
+        deferred = nil
         for v in active.values { v.work?.cancel(); v.removeFromSuperview() }
         active.removeAll()
+        for v in cards.values { v.removeFromSuperview() }
+        cards.removeAll()
     }
-    func move(_ spot:Spot) {
-        last = spot
-        lastReady = nil
-        guard !boxes.isEmpty else { return }
-        let i = model.leaves.firstIndex(where:{$0.id == spot.leaf}) ?? PageRules.index(model.leaves,at:spot.page)
-        let rect = boxes[i]
-        let y = rect.minY + rect.height*CGFloat(model.leaves[i].page == spot.page ? spot.fraction : 0)
-        setContentOffset(CGPoint(x:rect.minX,y:max(0,min(endOfPages.y,y))),animated:false)
-        setNeedsLayout()
+
+    private func buildLane() {
+        let next = ReadingLane(model.chapters,before:model.before,after:model.after,filter:model.filter,
+                               mode:model.mode,viewport:bounds.size,gap:model.gap)
+        let point:CGPoint
+        if let lane,jumpTo == nil {
+            point = next.anchored(from:lane,offset:contentOffset,fallback:last ?? model.start)
+        } else { point = next.position(jumpTo ?? model.start) }
+        requested = requested.filter { $0 == model.before?.id || $0 == model.after?.id }
+        lane = next
+        rendered = nil
+        dirty = false
+        jumpTo = nil
+        UIView.performWithoutAnimation {
+            if contentSize != next.size { contentSize = next.size }
+            if contentOffset != point { contentOffset = point }
+        }
     }
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard !layingOut, bounds.width > 0, bounds.height > 0 else { return }
+        guard !closed,!layingOut,bounds.width > 0,bounds.height > 0 else { return }
         layingOut = true
         defer { layingOut = false }
-        let vertical = model.mode == 0
-        if bounds.size != size {
-            // Preserve decoded, visible images across changes to the OCR filter.
-            let previous = active
-            active.removeAll(keepingCapacity:true)
-            size = bounds.size
-            let hasCard = model.divider != nil
-            card.info = model.divider
-            card.isHidden = !hasCard
-            var y:CGFloat = 0
-            boxes = model.leaves.enumerated().map { index,leaf in
-                let h = vertical ? (size.width*CGFloat(leaf.ratio)).rounded(.up) : size.height
-                let slot = PageRules.slot(index,count:model.leaves.count,mode:model.mode,divider:hasCard)
-                let x = vertical ? 0 : CGFloat(slot)*size.width
-                let frame = CGRect(x:x,y:y,width:size.width,height:h)
-                if vertical { y += h + (index+1 < model.leaves.count ? model.gap : 0) }
-                return frame
+        if dirty || bounds.size != lane?.viewport { buildLane() }
+        guard let lane,!lane.cells.isEmpty else { return }
+        if let point = jumpTo {
+            jumpTo = nil
+            setContentOffset(lane.position(point),animated:false)
+        }
+        let top = lane.index(vertical ? bounds.minY : bounds.midX)
+        let lower = vertical ? top : lane.index(bounds.minX)
+        let upper = lane.index(vertical ? bounds.maxY-0.5 : bounds.maxX-0.5)
+        let i = lane.focus(top:top,upper:upper,viewport:bounds)
+        let range = max(0,min(lower,upper)-2)...min(lane.cells.count-1,max(lower,upper)+2)
+        // Do not allocate sets, walk the view hierarchy or rebuild frames on
+        // every scroll tick. Reconcile only when the visible range changes.
+        if rendered != range {
+            rendered = range
+            for key in Array(active.keys) where !range.contains(lane.indices[key] ?? -1) {
+                active[key]?.work?.cancel()
+                active.removeValue(forKey:key)?.removeFromSuperview()
             }
-            let count = boxes.count+(hasCard ? 1 : 0)
-            let slot = PageRules.slot(boxes.count,count:boxes.count,mode:model.mode,divider:hasCard)
-            card.frame = CGRect(x:vertical ? 0 : CGFloat(slot)*size.width,y:vertical ? max(y,size.height) : 0,width:size.width,height:size.height)
-            contentSize = CGSize(width:vertical ? size.width : size.width*CGFloat(count),
-                                 height:vertical ? max(y,size.height)+(hasCard ? size.height : 0) : size.height)
-            for view in previous.values {
-                if let index = model.leaves.firstIndex(where:{$0.url == view.source}),active[index] == nil {
-                    view.frame = boxes[index]
-                    view.position(bounds)
-                    active[index] = view
-                } else {
-                    view.work?.cancel()
-                    view.removeFromSuperview()
+            for key in Array(cards.keys) where !range.contains(lane.indices[key] ?? -1) {
+                cards.removeValue(forKey:key)?.removeFromSuperview()
+            }
+            render(lane.cells[i])
+            for j in range where j != i { render(lane.cells[j]) }
+        }
+        for j in min(lower,upper)...max(lower,upper) {
+            let item = lane.cells[j]
+            if case let .boundary(info) = item.content {
+                if let target = missing(info),item.frame.intersects(bounds),requested.insert(target.id).inserted {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self,!self.closed,self.missing(info)?.id == target.id else { return }
+                        self.model.request(target,false)
+                    }
                 }
+            } else if vertical,let view = active[item.content.key],view.picture.image == nil {
+                view.position(bounds)
             }
-            if restoreCard && hasCard { setContentOffset(card.frame.origin,animated:false) }
-            else { move(last) }
-            restoreCard = false
         }
-        let point = CGPoint(x:bounds.midX,y:vertical ? max(0,bounds.minY)+1 : bounds.midY)
-        guard !boxes.isEmpty else { return }
-        let i:Int
-        if vertical {
-            var low = 0,high = boxes.count
-            while low < high {
-                let mid = (low+high)/2
-                if boxes[mid].maxY <= point.y { low = mid+1 } else { high = mid }
+        if !vertical && (moving || abs(lane.cells[i].frame.midX-bounds.midX) > 1) { return }
+        let cell = lane.cells[i]
+        guard case let .page(e,p,final) = cell.content else { return }
+        let ready = active[cell.content.key]?.picture.image != nil
+        let fraction = vertical ? max(0,min(1,(bounds.minY-cell.frame.minY)/cell.frame.height)) : 0
+        let spot = Spot(e.id,p.page,p.id,Double(fraction))
+        let end = final && ready && (!vertical || bounds.maxY >= cell.frame.maxY-1)
+        let reportEnd = end && lastEnd != e.id
+        if !end { lastEnd = nil }
+        if reportEnd { lastEnd = e.id }
+        let changed = last?.item != spot.item || last?.leaf != spot.leaf || lastReady != ready ||
+                      (!moving && abs((last?.fraction ?? 0)-spot.fraction) > 0.0001)
+        guard changed || reportEnd else { return }
+        last = spot
+        lastReady = ready
+        let ticket = model.jump
+        DispatchQueue.main.async { [weak self] in
+            guard let self,!self.closed,self.model.jump == ticket else { return }
+            if changed { self.model.changed(spot,ready) }
+            if reportEnd { self.model.reachedEnd(e) }
+        }
+    }
+
+    private func render(_ cell:ReadingLane.Cell) {
+        let key = cell.content.key
+        switch cell.content {
+        case let .boundary(info):
+            let target = missing(info)
+            let card:ChapterCard
+            if let current = cards[key] { card = current }
+            else {
+                card = ChapterCard(frame:cell.frame)
+                card.proceed = { [weak self] in self?.activate(info,back:self?.model.start.item == info.new.id) }
+                cards[key] = card
+                addSubview(card)
             }
-            i = min(low,boxes.count-1)
-        } else {
-            let physical = max(0,Int(floor(point.x/size.width)))
-            let logical = PageRules.slot(physical,count:boxes.count,mode:model.mode,divider:model.divider != nil)
-            i = min(boxes.count-1,max(0,logical))
-        }
-        var visible = [i]
-        if vertical {
-            var j = i+1
-            while j < boxes.count && boxes[j].minY < bounds.maxY { visible.append(j); j += 1 }
-        } else {
-            if i > 0 { visible.append(i-1) }
-            if i+1 < boxes.count { visible.append(i+1) }
-        }
-        let ahead = visible.last ?? i
-        let keep = Set(visible + [i-2,i-1,ahead+1,ahead+2]).filter{boxes.indices.contains($0)}
-        for id in Array(active.keys) where !keep.contains(id) {
-            active[id]?.work?.cancel()
-            active.removeValue(forKey:id)?.removeFromSuperview()
-        }
-        for id in [i] + keep.filter({$0 != i}) {
-            if active[id] == nil {
-                let v = LeafView(frame:boxes[id])
-                v.source = model.leaves[id].url
-                v.resolution = min(2000,size.width*traitCollection.displayScale)
-                v.onLoad = { [weak self] in self?.setNeedsLayout() }
-                active[id] = v
-                addSubview(v)
-                v.fetch()
+            if card.frame != cell.frame { card.frame = cell.frame }
+            card.configure(info,hint:target.flatMap{model.hints[$0.id]})
+        case let .page(_,leaf,_):
+            if let old = active[key],old.source == leaf.url {
+                if old.frame != cell.frame { old.frame = cell.frame; old.position(bounds) }
+                else if vertical && old.picture.image == nil { old.position(bounds) }
+                return
             }
-            if active[id]?.picture.frame == .zero || (vertical && active[id]?.picture.image == nil) { active[id]?.position(bounds) }
-        }
-        // A partial horizontal swipe can reverse direction. Only commit settled pages.
-        if !vertical && (inMotion || (!onCard && abs(bounds.midX-boxes[i].midX) > 1)) { return }
-        if vertical && inMotion && lastReady != nil && last.page == model.leaves[i].page && lastReady == (active[i]?.picture.image != nil) { return }
-        let progress = vertical ? max(0,min(1,(bounds.minY-boxes[i].minY)/boxes[i].height)) : 0
-        let ready = active[i]?.picture.image != nil
-        if !sentEnd, let final = boxes.last, active[boxes.count-1]?.picture.image != nil,
-           vertical ? bounds.maxY >= final.maxY-1 : (onCard || abs(bounds.midX-final.midX) < 1) {
-            sentEnd = true
-            let action = model.reachedEnd
-            DispatchQueue.main.async { action() }
-        }
-        let spot = Spot(model.start.item,model.leaves[i].page,model.leaves[i].id,Double(progress))
-        if lastReady != ready || spot.page != last.page || (vertical && abs(spot.fraction-last.fraction) > 0.002) {
-            last = spot
-            lastReady = ready
-            DispatchQueue.main.async { [weak self] in self?.model.changed(spot,ready) }
+            active[key]?.work?.cancel()
+            active[key]?.removeFromSuperview()
+            let v = LeafView(frame:cell.frame)
+            v.source = leaf.url
+            v.resolution = min(2000,bounds.width*traitCollection.displayScale)
+            v.onLoad = { [weak self] in self?.setNeedsLayout() }
+            active[key] = v
+            addSubview(v)
+            v.position(bounds)
+            v.fetch()
         }
     }
 }

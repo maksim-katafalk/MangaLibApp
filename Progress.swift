@@ -38,7 +38,7 @@ struct Visit:Equatable,Codable, Identifiable {
         let manual:Bool
     }
     @Published var note:String?
-    @Published var working = false
+    private var working = false
     private var delay:Task<Void,Never>?
     private var pending:Change?
     private var blocked = false
@@ -62,9 +62,9 @@ struct Visit:Equatable,Codable, Identifiable {
         pending = nil
         guard api.user == change.owner, !Privacy.isOn, change.manual || Privacy.autoSync else { return }
         let p = change.spot
-        guard old.item != p.item || old.page != p.page else { note = nil; return }
+        guard old.item != p.item || old.page != p.page else { if note != nil { note = nil }; return }
         working = true
-        note = nil
+        if note != nil { note = nil }
         Task {
             defer {
                 working = false

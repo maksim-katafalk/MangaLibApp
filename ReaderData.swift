@@ -243,10 +243,6 @@ enum ReaderEdges {
         let full = TranslationGroup.automatic(variants,groups:ranked,preferred:favorite.first)
         precondition(full.map(\.id) == Array(1...274) && full[199].team == "t3")
         precondition(TranslationGroup.selection(variants,groups:ranked,chosen:["team.t1"],resume:[1]) == ["team.t1"])
-        precondition(PageRules.previous(atStart:true,dx:10,dy:85))
-        precondition(!PageRules.previous(atStart:false,dx:10,dy:85))
-        precondition(!PageRules.previous(atStart:true,dx:75,dy:85))
-        precondition(!PageRules.previous(atStart:true,dx:10,dy:45))
         precondition(v.count == 5 && v[0].query["number"] == "7.5")
         precondition(v[0].neighbor(1,in:v)?.id == 126 && v[2].neighbor(-1,in:v)?.id == 124)
         precondition(v[4].query["branch_id"] == nil && v[4].neighbor(1,in:v) == nil)
@@ -294,24 +290,63 @@ enum ReaderEdges {
         precondition(!PageRules.suspicious("Учитель, нам нужны новые книги. Перевод пока не готов."))
         precondition(!PageRules.suspicious("Редактор перевода пришел в клинику."))
         precondition(!PageRules.suspicious("Выбери класс бета-тестера."))
+        // Shared production geometry, including the two seams of a one-page chapter.
+        let a = ReaderChapter(edition:v[0],pages:[image!])
+        let b = ReaderChapter(edition:v[2],pages:[image!])
+        let c = ReaderChapter(edition:v[4],pages:[image!])
+        let screen = CGSize(width:393,height:852)
         for mode in 0...2 {
-            let slots = (0...3).map{PageRules.slot($0,count:3,mode:mode,divider:true)}
-            precondition(slots == (mode == 2 ? [3,2,1,0] : [0,1,2,3]))
-            precondition(PageRules.slot(0,count:1,mode:mode,divider:false) == 0)
-            precondition(PageRules.progress(0.25,mode:mode) == (mode == 2 ? 0.75 : 0.25))
-            precondition(!PageRules.turn(mode:mode,dx:12,dy:12))
+            func lane(_ rows:[ReaderChapter],_ before:Edition?,_ after:Edition?) -> ReadingLane {
+                ReadingLane(rows,before:before,after:after,filter:true,mode:mode,viewport:screen,gap:8)
+            }
+            let single = lane([b],a.edition,c.edition)
+            let both = lane([a,b,c],nil,nil)
+            let fallback = Spot(b.edition.id,1)
+            precondition(both.cells.count == 5 && both.indices.count == 5)
+            precondition(both.cells[1].content.key == .boundary(a.edition.id,b.edition.id))
+            precondition(both.cells[3].content.key == .boundary(b.edition.id,c.edition.id))
+            for i in both.cells.indices {
+                let frame = both.cells[i].frame
+                precondition(both.index(mode == 0 ? frame.midY : frame.midX) == i)
+                if i > 0 {
+                    let previous = both.cells[i-1].frame
+                    precondition(mode == 0 ? previous.maxY == frame.minY :
+                                 mode == 1 ? previous.maxX == frame.minX : previous.minX == frame.maxX)
+                }
+            }
+            for i in single.cells.indices {
+                let original = single.cells[i].frame.origin
+                let anchored = both.anchored(from:single,offset:original,fallback:fallback)
+                precondition(anchored == both.cells[i+1].frame.origin)
+                precondition(single.anchored(from:both,offset:anchored,fallback:fallback) == original)
+            }
+            if mode == 0 {
+                let middle = CGPoint(x:0,y:single.cells[0].frame.minY+298.5)
+                let kept = both.anchored(from:single,offset:middle,fallback:fallback)
+                precondition(kept.y == both.cells[1].frame.minY+298.5)
+            }
         }
-        for mode in [1,2] {
-            let dx:Double = mode == 1 ? 60 : -60
-            precondition(PageRules.back(mode:mode,atStart:true,dx:dx,dy:4))
-            precondition(!PageRules.back(mode:mode,atStart:false,dx:dx,dy:4))
-            precondition(!PageRules.back(mode:mode,atStart:true,dx:-dx,dy:4))
-            precondition(!PageRules.back(mode:mode,atStart:true,dx:dx,dy:100))
-        }
-        precondition(PageRules.turn(mode:1,dx:-40,dy:3))
-        precondition(PageRules.turn(mode:2,dx:40,dy:3))
-        precondition(PageRules.turn(mode:0,dx:0,dy:-40))
-        precondition(!PageRules.turn(mode:2,dx:-40,dy:0))
+        var short = page
+        short["height"] = 345
+        let tiny = Leaf(short,index:0,item:123)!
+        let tail = ReaderChapter(edition:v[2],pages:[tiny])
+        let end = ReadingLane([tail],before:v[0],after:nil,filter:false,mode:0,viewport:screen,gap:0)
+        precondition(end.focus(top:0,upper:0,viewport:CGRect(origin:.zero,size:screen)) == 0)
+        let lower = CGRect(origin:end.position(Spot(v[2].id,1)),size:screen)
+        precondition(end.focus(top:0,upper:1,viewport:lower) == 1)
+        var second = page
+        second["slug"] = 2
+        second["id"] = 32
+        let another = Leaf(second,index:1,item:123)!
+        var block = ReaderChapter(edition:v[0],pages:[tiny,another])
+        let fullLane = ReadingLane([block,b],before:nil,after:nil,filter:true,mode:0,viewport:screen,gap:8)
+        block.hidden.insert(1)
+        let editedLane = ReadingLane([block,b],before:nil,after:nil,filter:true,mode:0,viewport:screen,gap:8)
+        let pixel = CGPoint(x:0,y:fullLane.cells[1].frame.minY+23.5)
+        let kept = editedLane.anchored(from:fullLane,offset:pixel,fallback:Spot(v[0].id,2))
+        precondition(kept.y == 23.5 && editedLane.cells[0].content.key == .page(v[0].id,2))
+        print("Continuous scrolling, reverse separators and layout anchors passed")
+        precondition(PageRules.progress(0.25,mode:2) == 0.75)
         print("Reader checks passed")
     }
 }
@@ -343,24 +378,8 @@ enum PageRules {
             (link && (call || roles > 0 || invite || social && any(["vkcom","tinycc"]))) ||
             (call && (social || roles > 0)) || (formatted && roles >= 3)
     }
-    static func slot(_ index:Int,count:Int,mode:Int,divider:Bool) -> Int {
-        mode == 2 ? count - 1 - index + (divider ? 1 : 0) : index
-    }
     static func progress(_ x:Double,mode:Int) -> Double {
         max(0,min(1,mode == 2 ? 1-x : x))
-    }
-    static func back(mode:Int,atStart:Bool,dx:Double,dy:Double) -> Bool {
-        guard atStart else { return false }
-        if mode == 0 { return previous(atStart:true,dx:dx,dy:dy) }
-        return turn(mode:mode,dx:-dx,dy:dy)
-    }
-    static func turn(mode:Int,dx:Double,dy:Double) -> Bool {
-        if mode == 0 { return dy < -26 && -dy > abs(dx) }
-        let distance = mode == 2 ? dx : -dx
-        return distance > 26 && distance > abs(dy)
-    }
-    static func previous(atStart:Bool,dx:Double,dy:Double) -> Bool {
-        atStart && dy >= 72 && dy > abs(dx)*1.5
     }
     static func index(_ leaves:[Leaf], at page:Int) -> Int {
         leaves.firstIndex { $0.page >= page } ?? max(0,leaves.count-1)
@@ -388,5 +407,159 @@ struct ReadingStats {
             result[id] = Period(chapters:n,time:time,values:values,labels:labels)
         }
         periods = result
+    }
+}
+
+// Each chapter retains its own original page numbers and OCR decisions.
+// The scroll view never assigns a page number or reading progress to a separator.
+struct ReaderChapter {
+    let edition:Edition
+    let pages:[Leaf]
+    let token = UUID()
+    var hidden = Set<Int>()
+    var scanned = Set<Int>()
+    var revealing = false
+    var file:UUID?
+    var source = "Запрос"
+    func visible(_ filter:Bool) -> [Leaf] {
+        guard filter,!revealing,!hidden.isEmpty else { return pages }
+        let shown = pages.filter{!hidden.contains($0.page)}
+        return shown.isEmpty ? pages : shown
+    }
+    struct Signature:Equatable {
+        let token:UUID
+        let excluded:Set<Int>
+    }
+    func signature(_ filter:Bool) -> Signature {
+        Signature(token:token,excluded:filter && !revealing ? hidden : [])
+    }
+}
+
+struct ChapterBreak:Equatable {
+    let old:Edition
+    let new:Edition
+}
+
+struct ReadingLane {
+    enum Key:Hashable {
+        case page(Int,Int)
+        case boundary(Int,Int)
+    }
+    enum Content {
+        case page(Edition,Leaf,Bool)
+        case boundary(ChapterBreak)
+        var key:Key {
+            switch self {
+            case let .page(e,p,_): return .page(e.id,p.page)
+            case let .boundary(d): return .boundary(d.old.id,d.new.id)
+            }
+        }
+    }
+    struct Cell {
+        let content:Content
+        var frame:CGRect
+    }
+    let viewport:CGSize
+    let mode:Int
+    let size:CGSize
+    let cells:[Cell]
+    let indices:[Key:Int]
+    init(_ chapters:[ReaderChapter],before:Edition?,after:Edition?,filter:Bool,mode:Int,viewport:CGSize,gap:CGFloat) {
+        self.viewport = viewport
+        self.mode = mode
+        var entries:[Cell] = []
+        var lookup:[Key:Int] = [:]
+        var y:CGFloat = 0
+        func put(_ content:Content,_ height:CGFloat) {
+            let frame = CGRect(x:mode == 0 ? 0 : CGFloat(entries.count)*viewport.width,y:y,
+                               width:viewport.width,height:mode == 0 ? height : viewport.height)
+            lookup[content.key] = entries.count
+            entries.append(Cell(content:content,frame:frame))
+            if mode == 0 { y += height }
+        }
+        var previous = before
+        for chapter in chapters {
+            if let previous { put(.boundary(ChapterBreak(old:previous,new:chapter.edition)),viewport.height) }
+            let pages = chapter.visible(filter)
+            for (i,p) in pages.enumerated() {
+                if i > 0 && mode == 0 { y += gap }
+                put(.page(chapter.edition,p,i == pages.count-1),max(1,(viewport.width*CGFloat(p.ratio)).rounded(.up)))
+            }
+            previous = chapter.edition
+        }
+        if let last = chapters.last,let after {
+            put(.boundary(ChapterBreak(old:last.edition,new:after)),viewport.height)
+        }
+        if mode == 2 {
+            let count = entries.count
+            for i in entries.indices {
+                entries[i].frame.origin.x = CGFloat(count-1-i)*viewport.width
+            }
+        }
+        self.size = mode == 0 ? CGSize(width:viewport.width,height:max(y,viewport.height))
+                              : CGSize(width:CGFloat(entries.count)*viewport.width,height:viewport.height)
+        self.cells = entries
+        self.indices = lookup
+    }
+    func index(_ coordinate:CGFloat) -> Int {
+        guard !cells.isEmpty else { return 0 }
+        if mode != 0 {
+            let physical = min(cells.count-1,max(0,Int(floor(coordinate/max(1,viewport.width)))))
+            return mode == 2 ? cells.count-1-physical : physical
+        }
+        var low = 0,high = cells.count
+        while low < high {
+            let mid = (low+high)/2
+            if cells[mid].frame.maxY <= coordinate { low = mid+1 } else { high = mid }
+        }
+        return min(low,cells.count-1)
+    }
+    func focus(top:Int,upper:Int,viewport bounds:CGRect) -> Int {
+        guard mode == 0 else { return top }
+        // A short final page may never reach the top edge of the viewport.
+        if bounds.maxY >= size.height-0.5 && upper == cells.count-1,
+           case .page = cells[upper].content { return upper }
+        // As the divider leaves the top, track the first visible page once it
+        // occupies the centre. Never assign a spot to the divider itself.
+        if case .boundary = cells[top].content,top+1 < cells.count,
+           bounds.midY >= cells[top].frame.maxY { return top+1 }
+        return top
+    }
+    func clamp(_ point:CGPoint) -> CGPoint {
+        CGPoint(x:max(0,min(size.width-viewport.width,point.x)),y:max(0,min(size.height-viewport.height,point.y)))
+    }
+    func position(_ place:Spot) -> CGPoint {
+        let key = Key.page(place.item,place.page)
+        let candidate = indices[key] ?? cells.firstIndex {
+            if case let .page(e,p,_) = $0.content { return e.id == place.item && p.page >= place.page }
+            return false
+        } ?? cells.lastIndex {
+            if case let .page(e,_,_) = $0.content { return e.id == place.item }
+            return false
+        }
+        guard let candidate else { return .zero }
+        let cell = cells[candidate]
+        var point = cell.frame.origin
+        if mode == 0 && cell.content.key == key {
+            let fraction = CGFloat(max(0,min(1,place.fraction)))
+            let y = point.y + cell.frame.height*fraction
+            if case .page(_,_,true) = cell.content {
+                point.y = min(y,max(point.y,cell.frame.maxY-viewport.height))
+            } else { point.y = min(y,cell.frame.maxY-1) }
+        }
+        return clamp(point)
+    }
+    // Preserve the actual pixel on screen, even for an unnumbered divider or a
+    // partially visible page. Never reconstruct a live offset from saved progress.
+    func anchored(from old:ReadingLane,offset:CGPoint,fallback:Spot) -> CGPoint {
+        guard !old.cells.isEmpty,old.mode == mode else { return position(fallback) }
+        let i = old.index(mode == 0 ? offset.y : offset.x+old.viewport.width/2)
+        let prior = old.cells[i]
+        guard let j = indices[prior.content.key] else { return position(fallback) }
+        let frame = cells[j].frame
+        if mode != 0 { return frame.origin }
+        let local = offset.y-prior.frame.minY
+        let delta = frame.height == prior.frame.height ? local : local*frame.height/max(1,prior.frame.height)
+        return clamp(CGPoint(x:0,y:frame.minY+delta))
     }
 }

@@ -1,3 +1,5 @@
+import UIKit
+import Combine
 import Foundation
 import ImageIO
 import CryptoKit
@@ -125,55 +127,107 @@ actor PageBytes {
     }
 }
 
-// The view owns one speculative request. Taking it transfers ownership to open().
-@MainActor final class NextChapter:ObservableObject {
-    private var id:Int?
-    private var task:Task<[Leaf],Error>?
+// Keep a bounded, ordered window of page descriptors. PageStrip owns the images.
+// A completed request extends the window but never selects or opens a chapter.
+@MainActor final class ChapterStream:ObservableObject {
+    @Published var chapters:[ReaderChapter] = []
+    @Published var hints:[Int:String] = [:]
+    private var loads:[Int:Task<Void,Never>] = [:]
+    private var warm:Task<Void,Never>?
+    private var warming:Int?
+    private var generation = 0
+
     func cancel() {
-        task?.cancel()
-        task = nil
-        id = nil
+        generation += 1
+        for work in loads.values { work.cancel() }
+        loads.removeAll()
+        stopWarming()
     }
-    func take(_ choice:Edition) -> Task<[Leaf],Error>? {
-        guard id == choice.id, !Privacy.isOn else { cancel(); return nil }
-        defer { task = nil; id = nil }
-        return task
+    func stopWarming() {
+        warm?.cancel()
+        warm = nil
+        warming = nil
     }
-    func prepare(_ api:Service,_ book:Book,_ choice:Edition,_ owner:Int) async {
-        guard !Task.isCancelled, !Privacy.isOn, owner == api.owner else { return }
+    func reset() {
         cancel()
-        id = choice.id
-        let wifi = DownloadPolicy.wifiOnly
-        let request = Task(priority:.utility) { try await api.pages(book,choice,wifiOnly:wifi) }
-        task = request
-        guard let pages = try? await request.value, !Task.isCancelled else { return }
-        // Prepare the opening spread first. Keep bulk transfers on a single lane.
-        if let first = pages.first, id == choice.id, !Privacy.isOn,owner == api.owner,
-           !wifi || Shelf.shared.wireless {
-            if pages.count > 1, UserDefaults.standard.bool(forKey:"hideCredits") {
-                async let scan = PageBytes.credit(first,wifiOnly:wifi)
-                _ = try? await PageBytes.shared.get(pages[1].url,wifiOnly:wifi)
-                _ = await scan
-            } else {
-                _ = try? await PageBytes.shared.get(first.url,wifiOnly:wifi)
+        chapters = []
+        hints = [:]
+    }
+    func trim(around item:Int) {
+        guard chapters.count > 4,let i = chapters.firstIndex(where:{$0.edition.id == item}) else { return }
+        let lower = max(0,i-2),upper = min(chapters.count,i+3)
+        if lower > 0 || upper < chapters.count { chapters = Array(chapters[lower..<upper]) }
+    }
+    func update(_ id:Int,_ body:(inout ReaderChapter)->Void) {
+        guard let i = chapters.firstIndex(where:{$0.edition.id == id}) else { return }
+        body(&chapters[i])
+    }
+    func extend(_ api:Service,_ book:Book,from edge:Edition,to target:Edition,owner:Int,
+                offline:Bool,filter:Bool,speculative:Bool) {
+        let id = target.id
+        guard owner == api.owner,loads[id] == nil,!chapters.contains(where:{$0.edition.id == id}) else { return }
+        let backwards = target.order < edge.order
+        let wifi = speculative && DownloadPolicy.wifiOnly
+        let stamp = generation
+        let privateMode = Privacy.isOn
+        if speculative && privateMode { return }
+        hints[id] = "Загружаем главу…"
+        loads[id] = Task(priority:speculative ? .utility : .userInitiated) { [weak self] in
+            guard let self else { return }
+            defer { if stamp == generation { loads[id] = nil } }
+            do {
+                var chunk:ReaderChapter
+                if let copy = Shelf.shared.entry(owner,target),copy.complete {
+                    chunk = ReaderChapter(edition:target,pages:copy.local,file:copy.id,source:"Скачано")
+                } else {
+                    if offline { throw Problem("Глава не скачана.") }
+                    let pages = try await api.pages(book,target,wifiOnly:wifi)
+                    chunk = ReaderChapter(edition:target,pages:pages,source:speculative ? "Предзагрузка" : "Запрос")
+                }
+                try Task.checkCancellation()
+                guard !chunk.pages.isEmpty else { throw Problem("Нет страниц") }
+                // Resolve only the boundary credits first. The remaining OCR is
+                // performed when this chapter becomes current.
+                if filter && chunk.pages.count > 1 {
+                    let opening = backwards ? Array(chunk.pages.suffix(3).reversed()) : Array(chunk.pages.prefix(3))
+                    for leaf in opening {
+                        let credit = await PageBytes.credit(leaf,wifiOnly:wifi)
+                        try Task.checkCancellation()
+                        chunk.scanned.insert(leaf.page)
+                        guard credit,chunk.hidden.count < chunk.pages.count-1 else { break }
+                        chunk.hidden.insert(leaf.page)
+                    }
+                }
+                guard generation == stamp,owner == api.owner,privateMode == Privacy.isOn else { return }
+                let boundary = backwards ? chapters.first : chapters.last
+                guard boundary?.edition.id == edge.id else { hints[id] = nil; return }
+                hints[id] = nil
+                if backwards { chapters.insert(chunk,at:0) } else { chapters.append(chunk) }
+                if speculative && chunk.file == nil && !privateMode {
+                    warmNext(chunk.visible(filter),id:id,api:api,owner:owner,wifi:wifi)
+                }
+            } catch {
+                guard !Task.isCancelled,generation == stamp else { return }
+                hints[id] = "Не удалось загрузить главу. Коснитесь, чтобы повторить."
+                EventLog.shared.write(.reader,"Не удалось подгрузить соседнюю главу",error:error)
             }
         }
-        // Decode the first visible frame before the reader reaches the divider.
-        for leaf in pages.prefix(3) {
-            guard !Task.isCancelled,id == choice.id,owner == api.owner,!Privacy.isOn,
-                  !wifi || Shelf.shared.wireless else { return }
-            if pages.count > 1, UserDefaults.standard.bool(forKey:"hideCredits"),
-               await PageBytes.credit(leaf,wifiOnly:wifi) { continue }
-            if let image = try? await Artwork.image(leaf.url,width:2000,wifiOnly:wifi),
-               !Task.isCancelled,id == choice.id,owner == api.owner,!Privacy.isOn {
-                Artwork.opening.setObject(image,forKey:leaf.url as NSURL,cost:Int(image.size.width*image.size.height*4))
+    }
+
+    private func warmNext(_ pages:[Leaf],id:Int,api:Service,owner:Int,wifi:Bool) {
+        stopWarming()
+        warming = id
+        warm = Task(priority:.utility) { [weak self] in
+            for (index,leaf) in pages.enumerated() {
+                guard !Task.isCancelled,self?.warming == id,owner == api.owner,!Privacy.isOn,
+                      !wifi || Shelf.shared.wireless else { return }
+                if index == 0 {
+                    if let image = try? await Artwork.image(leaf.url,width:2000,wifiOnly:wifi),
+                       !Task.isCancelled,!Privacy.isOn,owner == api.owner {
+                        Artwork.opening.setObject(image,forKey:leaf.url as NSURL,cost:Int(image.size.width*image.size.height*4))
+                    }
+                } else { _ = try? await PageBytes.shared.get(leaf.url,wifiOnly:wifi) }
             }
-            break
-        }
-        for leaf in pages.dropFirst() {
-            guard !Task.isCancelled, id == choice.id, owner == api.owner, !Privacy.isOn,
-                  !wifi || Shelf.shared.wireless else { break }
-            _ = try? await PageBytes.shared.get(leaf.url,wifiOnly:wifi)
         }
     }
 }

@@ -80,6 +80,7 @@ import Charts
         dirty = true
     }
     func tick() { accrue(ProcessInfo.processInfo.systemUptime); save() }
+    func pause() { accrue(ProcessInfo.processInfo.systemUptime); last = nil }
     func stop() { tick(); last = nil }
 }
 

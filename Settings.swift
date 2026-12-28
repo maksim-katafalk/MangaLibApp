@@ -199,6 +199,28 @@ struct Watchlist:View {
     }
 }
 
+private struct SettingsGlyph:View {
+    let symbol:String
+    let color:Color
+    @ScaledMetric(relativeTo:.body) private var size:CGFloat = 29
+    var body:some View {
+        let side = min(38,max(27,size))
+        let shape = RoundedRectangle(cornerRadius:side*0.235,style:.continuous)
+        Image(systemName:symbol)
+            .symbolRenderingMode(.monochrome)
+            .font(.system(size:side*0.56,weight:.medium))
+            .foregroundStyle(.white)
+            .frame(width:side,height:side)
+            .background {
+                shape.fill(color)
+                    .overlay(shape.fill(LinearGradient(colors:[.white.opacity(0.17),.clear,.black.opacity(0.08)],
+                                                       startPoint:.top,endPoint:.bottom)))
+                    .overlay(shape.strokeBorder(.white.opacity(0.13),lineWidth:0.5))
+            }
+            .accessibilityHidden(true)
+    }
+}
+
 struct SettingsView:View {
     @EnvironmentObject var api:Service
     @AppStorage("privateReading") var incognito = false
@@ -230,25 +252,33 @@ struct SettingsView:View {
                     }
                 }
                 NavigationLink { EditAccount(uid:uid,photoOnly:true) } label: {
-                    Label("Изменить аватар",systemImage:"person.crop.square").foregroundStyle(chosen)
+                    category("Изменить аватар","camera.fill",.gray)
                 }.disabled(incognito)
                 NavigationLink { EditAccount(uid:uid,photoOnly:false) } label: {
-                    Label("Редактировать профиль",systemImage:"pencil.circle").foregroundStyle(chosen)
+                    category("Редактировать профиль","person.fill",.blue)
                 }.disabled(incognito)
-                Button(api.restoring ? "Обновляем профиль…" : "Обновить профиль",systemImage:"arrow.clockwise") { api.retryConnection() }.disabled(api.busy || api.restoring)
+                Button { api.retryConnection() } label: {
+                    category(api.restoring ? "Обновляем профиль…" : "Обновить профиль","arrow.clockwise",.teal)
+                }.disabled(api.busy || api.restoring)
             } else { SignIn() }
-            NavigationLink { InsightsView() } label: { Label("Статистика чтения",systemImage:"chart.bar.fill").foregroundStyle(chosen) }
+            NavigationLink { InsightsView() } label: { category("Статистика чтения","chart.bar.fill",.indigo) }
             if api.hasLogin, let warning = api.online == false ? ConnectionNotice.offline : api.connectionError {
                 Label(warning,systemImage:api.online == false ? "wifi.slash" : "exclamationmark.triangle").font(.footnote).foregroundStyle(.secondary)
             }
             if let warning = api.warning { Text(warning).font(.footnote).foregroundStyle(.secondary) }
-            if api.hasLogin { Button("Выйти",systemImage:"rectangle.portrait.and.arrow.right",role:.destructive) { confirmLogout = true }.tint(.red).disabled(api.busy) }
+            if api.hasLogin {
+                Button(role:.destructive) { confirmLogout = true } label: {
+                    Label { Text("Выйти").foregroundStyle(.red) } icon: {
+                        SettingsGlyph(symbol:"rectangle.portrait.and.arrow.right",color:.red)
+                    }
+                }.disabled(api.busy)
+            }
         }
     }
     var interface:some View {
         Section("Интерфейс") {
             VStack(alignment:.leading,spacing:10) {
-                Label("Тема",systemImage:"circle.lefthalf.filled").foregroundStyle(chosen)
+                category("Тема","circle.lefthalf.filled",.indigo)
                 Picker("Тема",selection:$theme) {
                     Text("Авто").tag(0)
                     Text("Светлая").tag(1)
@@ -256,7 +286,7 @@ struct SettingsView:View {
                 }.pickerStyle(.segmented)
             }.padding(.vertical,6)
             VStack(alignment:.leading,spacing:10) {
-                Label("Акцентный цвет",systemImage:"paintpalette").foregroundStyle(chosen)
+                category("Акцентный цвет","paintpalette.fill",.pink)
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:34))],spacing:10) {
                     ForEach(Accent.colors.indices,id:\.self) { i in
                         Button { accent = i } label: {
@@ -268,17 +298,17 @@ struct SettingsView:View {
                 }
             }
             Toggle("Стрелки смены глав в читалке",isOn:$arrows)
-            NavigationLink { IconPicker() } label: { Label("Иконка приложения",systemImage:"app.dashed").foregroundStyle(chosen) }
+            NavigationLink { IconPicker() } label: { category("Иконка приложения","square.grid.2x2.fill",.indigo) }
             NavigationLink { LayoutOptions() } label: {
                 HStack {
-                    Label { Text("Отображение поиска").foregroundStyle(chosen) } icon: { Image(systemName:"magnifyingglass").foregroundStyle(chosen) }
+                    category("Отображение поиска","magnifyingglass",.blue)
                     Spacer(minLength:6)
                     Text(rows ? "Список" : "\(columns) столбца").foregroundStyle(chosen)
                 }.foregroundStyle(chosen)
             }
             NavigationLink { LayoutOptions(chapters:true) } label: {
                 HStack {
-                    Label { Text("Список глав").foregroundStyle(chosen) } icon: { Image(systemName:"list.bullet").foregroundStyle(chosen) }
+                    category("Список глав","list.bullet",.orange)
                     Spacer(minLength:6)
                     Text(ChapterPreview.names[min(max(0,chapterStyle),2)]).foregroundStyle(chosen)
                 }.foregroundStyle(chosen)
@@ -289,7 +319,7 @@ struct SettingsView:View {
         Section {
             NavigationLink { ReadingLayoutOptions() } label: {
                 HStack {
-                    Label { Text("Режим чтения").foregroundStyle(chosen) } icon: { Image(systemName:"book.pages").foregroundStyle(chosen) }
+                    category("Режим чтения","book.fill",.green)
                     Spacer(minLength:8)
                     Text(ReadingLayoutOptions.name(mode)).foregroundStyle(chosen)
                 }
@@ -316,9 +346,7 @@ struct SettingsView:View {
         Label {
             Text(name).foregroundStyle(.primary)
         } icon: {
-            Image(systemName:symbol).font(.system(size:16,weight:.semibold))
-                .foregroundStyle(.white).frame(width:30,height:30)
-                .background(color.gradient,in:RoundedRectangle(cornerRadius:7))
+            SettingsGlyph(symbol:symbol,color:color)
         }
     }
     private var alerts:some View {
@@ -327,7 +355,7 @@ struct SettingsView:View {
                 Toggle("Новые главы",isOn:permission($chapters)).disabled(incognito)
                 Toggle("Завершение всей загрузки",isOn:permission($files)).disabled(incognito)
                 Toggle("Dynamic Island и Live Activities",isOn:Binding(get:{!hideIsland},set:{ hideIsland = !$0 })).disabled(incognito)
-                NavigationLink { Watchlist() } label: { Label("Отслеживаемые",systemImage:"bell").foregroundStyle(chosen) }
+                NavigationLink { Watchlist() } label: { category("Отслеживаемые","bell.badge.fill",.red) }
             } header: { Text("Уведомления") } footer: {
                 Text("Колокольчик в карточке тайтла включает отслеживание новых глав. О загрузках приходит одно уведомление на всю группу. Live Activities показывают название и прогресс на экране блокировки и в Dynamic Island.")
             }
@@ -338,14 +366,14 @@ struct SettingsView:View {
             account
             Section {
                 NavigationLink { SyncPanel(owner:api.owner).id(api.owner) } label: {
-                    Label("Синхронизация",systemImage:"arrow.triangle.2.circlepath.icloud").foregroundStyle(chosen)
+                    category("Синхронизация","icloud.fill",.blue)
                 }
             }
-        Section {
-            Toggle("Приватный режим",isOn:$incognito)
-        } header: { Text("Читалка") } footer: {
-            Text("Скрывает историю, приостанавливает статистику и сохранение прогресса. Новые загрузки, уведомления и дисковый кеш страниц отключены.")
-        }
+            Section {
+                Toggle(isOn:$incognito) { category("Приватный режим","eye.slash.fill",.gray) }
+            } footer: {
+                Text("Скрывает историю, приостанавливает статистику и сохранение прогресса. Новые загрузки, уведомления и дисковый кеш страниц отключены.")
+            }
             Section {
                 NavigationLink {
                     Form { interface }.toggleStyle(AccentSwitchStyle()).tint(chosen).oledSurface().navigationTitle("Интерфейс")
@@ -353,26 +381,32 @@ struct SettingsView:View {
                 NavigationLink {
                     Form { reading }.toggleStyle(AccentSwitchStyle()).tint(chosen).oledSurface().navigationTitle("Читалка")
                 } label: { category("Читалка","book.fill",.green) }
-                NavigationLink { alerts } label: { category("Уведомления","bell.fill",.orange) }
-                NavigationLink { DownloadSettings() } label: { category("Настройки загрузок","arrow.down.circle.fill",.indigo) }
-                NavigationLink { ServerPanel() } label: { category("Серверы MangaLib","network",.gray) }
+                NavigationLink { alerts } label: { category("Уведомления","bell.fill",.red) }
+                NavigationLink { DownloadSettings() } label: { category("Настройки загрузок","slider.horizontal.3",.indigo) }
+                NavigationLink { ServerPanel() } label: { category("Серверы MangaLib","globe",.green) }
             }
             Section {
                 if !incognito {
                     HStack {
-                        Label("Тайтлов в истории",systemImage:"clock").foregroundStyle(chosen)
+                        category("Тайтлов в истории","clock.fill",.orange)
                         Spacer()
                         Text(String(Visit.list(api.owner).count)).monospacedDigit().foregroundStyle(chosen)
                     }
                 }
-                NavigationLink { OfflineView() } label: { Label("Загрузки",systemImage:"arrow.down.circle").foregroundStyle(chosen) }
+                NavigationLink { OfflineView() } label: { category("Загрузки","arrow.down.to.line",.blue) }
 
-                Button("Очистить кеш страниц · \(ByteCountFormatter.string(fromByteCount:Int64(cache),countStyle:.file))") {
+                Button {
                     Task { await PageBytes.shared.clear(); cache = await PageBytes.shared.size() }
+                } label: {
+                    HStack {
+                        category("Очистить кеш страниц","trash.fill",.gray)
+                        Spacer()
+                        Text(ByteCountFormatter.string(fromByteCount:Int64(cache),countStyle:.file)).foregroundStyle(chosen)
+                    }
                 }
             } header: { Text("На устройстве") } footer: { Text("Обложки и скачанные главы останутся на устройстве.") }
             Section {
-                NavigationLink { LogView() } label: { Label("Журнал событий",systemImage:"doc.text.magnifyingglass").foregroundStyle(chosen) }
+                NavigationLink { LogView() } label: { category("Журнал событий","doc.text.fill",.gray) }
             } footer: { VersionFooter() }
         }.toggleStyle(AccentSwitchStyle())
 
@@ -458,7 +492,7 @@ private struct DownloadSettings:View {
             Button("Отмена",role:.cancel) {}
             Button("Включить",role:.destructive) { deleteRead = true }
         } message: {
-            Text("Когда вы дочитаете до конца и выйдете из главы, её офлайн-копия будет удалена. История и закладки сохранятся. В приватном режиме удаления нет.")
+            Text("После закрытия читалки офлайн-копии дочитанных глав будут удалены. История и закладки сохранятся. В приватном режиме удаления нет.")
         }
     }
 }
