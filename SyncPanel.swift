@@ -22,7 +22,7 @@ struct SyncPanel:View {
     @State private var candidate:String?
     @State private var notice:String?
     private var bundle:String { Bundle.main.bundleIdentifier ?? "" }
-    private var currentClient:String? { GoogleClient.choose(linked:linked,custom:customClient) }
+    private var currentClient:String? { GoogleClient.choose(linked:connected ? linked : "",custom:customClient) }
     private var connected:Bool {
         folder ? !label.isEmpty : !linked.isEmpty && GoogleAccess.shared.connected(SyncStore.account(owner,linked))
     }

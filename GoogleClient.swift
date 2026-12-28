@@ -13,7 +13,7 @@ enum GoogleClient {
         validated(Bundle.main.object(forInfoDictionaryKey:"GIDClientID") as? String)
     }
     static func choose(linked:String,custom:String) -> String? {
-        validated(linked) ?? validated(custom) ?? builtIn
+        validated(linked) ?? builtIn ?? validated(custom)
     }
 }
 #if GOOGLE_CLIENT_TESTS
