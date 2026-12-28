@@ -98,21 +98,6 @@ private final class LeafView:UIView {
     }
 }
 
-// Hold only the viewport, never a bitmap of the entire chapter.
-@MainActor final class PageBridge {
-    weak var strip:PageStrip?
-    func snapshot() -> UIImage? {
-        guard let strip,strip.window != nil,!strip.bounds.isEmpty else { return nil }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        let box = CGRect(origin:.zero,size:strip.bounds.size)
-        return UIGraphicsImageRenderer(size:box.size,format:format).image { _ in
-            strip.drawHierarchy(in:box,afterScreenUpdates:false)
-        }
-    }
-}
-
 struct PageCanvas:UIViewRepresentable {
     let leaves:[Leaf]
     let mode:Int
@@ -127,12 +112,7 @@ struct PageCanvas:UIViewRepresentable {
     let tap:()->Void
     let next:()->Void
     let previous:()->Void
-    let bridge:PageBridge
-    func makeUIView(context:Context) -> PageStrip {
-        let view = PageStrip(self)
-        bridge.strip = view
-        return view
-    }
+    func makeUIView(context:Context) -> PageStrip { PageStrip(self) }
     func updateUIView(_ ui:PageStrip,context:Context) {
         let moved = ui.model.jump != jump
         let retry = ui.model.revision != revision && revision > 0

@@ -123,7 +123,7 @@ private struct DebugPanel:View {
                 Button("Настройки iOS",systemImage:"gear") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) }
             }
         }
-        .oledSurface().navigationTitle("Отладка").navigationBarTitleDisplayMode(.inline)
+        .toggleStyle(AccentSwitchStyle()).oledSurface().navigationTitle("Отладка").navigationBarTitleDisplayMode(.inline)
         .task(id:phase) { if phase == .active { controller.inspect(); await check() } }
         .alert("Уведомления выключены в iOS",isPresented:$denied) {
             Button("Настройки") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) }

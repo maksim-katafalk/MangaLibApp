@@ -2,7 +2,7 @@ import SwiftUI
 
 struct TranslationChooser:View {
     let groups:[TranslationGroup]
-    let active:Set<String>
+    let preferred:String?
     let picks:Set<String>
     let apply:(Set<String>) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -17,13 +17,14 @@ struct TranslationChooser:View {
                         Label("Все переводы",systemImage:picks.contains("*") ? "checkmark.circle.fill" : "circle")
                     }
                 } footer: {
-                    Text("В автоматическом режиме продолжаем ваш перевод. Если истории нет, показываем команду с наибольшим числом глав.")
+                    if let preferred { Text("Основной перевод · \(preferred)").bold() }
+                    Text("В «Авто» выбираем команду с наибольшим числом глав. При равенстве учитываем закладку. Пропуски заполняем другими переводами.")
                 }
                 Section {
                     ForEach(groups) { group in
-                        let on = active.contains(group.id)
+                        let on = picks.contains(group.id)
                         Button {
-                            var updated = active
+                            var updated = picks
                             if picks.contains("*") { updated = [group.id] }
                             else if on { updated.remove(group.id) }
                             else { updated.insert(group.id) }
@@ -38,7 +39,7 @@ struct TranslationChooser:View {
                         }.accessibilityAddTraits(on ? .isSelected : [])
                     }
                 } header: { Text("Переводчики") } footer: {
-                    Text("Можно выбрать несколько переводов. Справа указано число глав. Если снять последнюю отметку, включится автовыбор.")
+                    Text("При ручном выборе видны только главы выбранных команд. Справа указано число разных глав. Если снять последнюю отметку, включится автовыбор.")
                 }
             }.oledSurface().navigationTitle("Перевод").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Готово") { dismiss() } } }

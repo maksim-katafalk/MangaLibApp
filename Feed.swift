@@ -55,7 +55,6 @@ struct Bulletin:Identifiable,Codable {
 struct BulletinList:View {
     @EnvironmentObject private var api:Service
     @ObservedObject var store:BulletinStore
-    @State private var selected:Bulletin?
     var body:some View {
         List {
             if api.online == false { Label(ConnectionNotice.offline,systemImage:"wifi.slash").font(.footnote) }
@@ -64,19 +63,17 @@ struct BulletinList:View {
                 Button("Повторить") { Task { await store.refresh(api) } }
             } else if store.busy && store.entries.isEmpty { ProgressView() }
             ForEach(store.entries) { item in
-                Button { selected = item } label: {
+                NavigationLink { BulletinDetail(item:item) } label: {
                     VStack(alignment:.leading,spacing:7) {
                         if let date = item.date { Text(date,style:.date).font(.caption).foregroundStyle(.tint) }
                         Text(item.title).font(.headline).foregroundStyle(.primary)
                         if !item.excerpt.isEmpty { Text(item.excerpt).lineLimit(5).font(.subheadline).foregroundStyle(.secondary) }
-                        if api.online == true { Label("Читать на MangaLib",systemImage:"arrow.up.right").font(.footnote) }
                     }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,6).contentShape(Rectangle())
-                }.buttonStyle(.borderless).disabled(api.online != true)
+                }
             }
         }.oledSurface().navigationTitle("Новости сайта")
         .refreshable { await store.refresh(api) }
         .task(id:api.network.revision) { if !store.busy { await store.refresh(api) } }
-        .fullScreenCover(item:$selected) { article in InAppSafari(url:article.link).ignoresSafeArea() }
     }
 }
 

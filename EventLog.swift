@@ -158,7 +158,7 @@ struct LogView:View {
                     }
                 }
             }
-        }.oledSurface().navigationTitle("Журнал событий").navigationBarTitleDisplayMode(.inline)
+        }.toggleStyle(AccentSwitchStyle()).oledSurface().navigationTitle("Журнал событий").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !log.buffer.rows.isEmpty {
                 Button("Очистить",systemImage:"trash",role:.destructive) { clear = true }.tint(.red)

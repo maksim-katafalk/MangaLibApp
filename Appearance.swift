@@ -1,5 +1,19 @@
 import SwiftUI
 
+// The native switch has a white thumb. Use a neutral track for the
+// monochrome accent and keep the original label, state and accessibility.
+struct AccentSwitchStyle:ToggleStyle {
+    @AppStorage("accent") private var index = Accent.standard
+    @Environment(\.colorScheme) private var scheme
+    func makeBody(configuration:Configuration) -> some View {
+        let color = Accent.color(index)
+        let mono = Color(white:scheme == .dark ? 0.56 : 0.21)
+        return Toggle(isOn:configuration.$isOn) {
+            configuration.label.foregroundStyle(color)
+        }.toggleStyle(.switch).tint(index == 0 ? mono : color)
+    }
+}
+
 struct LayoutOptions:View {
     @AppStorage("searchList") var rows = false
     @AppStorage("searchColumns") var columns = 3
@@ -211,7 +225,7 @@ struct ReadingLayoutOptions:View {
                 Text("После открытия первой страницы следующая глава начнёт загружаться в кеш. Предзагрузка расходует трафик и отключена при чтении офлайн и в приватном режиме.")
             }
         }
-        .toggleStyle(.switch)
+        .toggleStyle(AccentSwitchStyle())
         .oledSurface().navigationTitle("Режим чтения").navigationBarTitleDisplayMode(.inline)
 
     }
@@ -249,8 +263,9 @@ struct WindowAccent:UIViewRepresentable {
 
 private struct OLEDSurface:ViewModifier {
     @AppStorage("debug.oled") private var oled = false
+    @AppStorage("accent") private var accent = Accent.standard
     func body(content:Content) -> some View {
-        content.scrollContentBackground(oled ? .hidden : .automatic)
+        content.tint(Accent.color(accent)).scrollContentBackground(oled ? .hidden : .automatic)
             .background { if oled { Color.black.ignoresSafeArea() } }
     }
 }
@@ -260,6 +275,7 @@ extension View {
 struct KeyboardStyle:ViewModifier {
     @AppStorage("debug.keyboard") private var dark = false
     @AppStorage("debug.oled") private var oled = false
+    @AppStorage("accent") private var accent = Accent.standard
     func body(content:Content) -> some View {
         content
             .onReceive(NotificationCenter.default.publisher(for:UITextField.textDidBeginEditingNotification)) { note in

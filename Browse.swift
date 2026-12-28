@@ -344,7 +344,7 @@ struct Discover:View {
                     FeatureRail(books:Array(featured.prefix(5)),selected:$selected)
                 }
                 if let item = news.entries.first {
-                    NavigationLink { BulletinList(store:news) } label: {
+                    NavigationLink { BulletinDetail(item:item) } label: {
                         HStack(spacing:12) {
                             Image(systemName:"newspaper").font(.title2).foregroundStyle(Accent.color(accent))
                             VStack(alignment:.leading,spacing:3) {

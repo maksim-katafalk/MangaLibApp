@@ -414,6 +414,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         let result = SecItemDelete(Session.key as CFDictionary)
         OfflineSync.shared.forget(owner)
         CachedLibrary.clear(owner)
+        ChapterCache.shared.clear()
         generation += 1
         refreshing?.cancel()
         refreshing = nil
@@ -448,6 +449,9 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         if body == nil && (path == "/auth/me" || !auth || path.hasPrefix("/bookmarks")) {
             r.timeoutInterval = 10
         }
+        let discussion = path.hasPrefix("/news/") || path == "/comments" || path.hasPrefix("/comments/")
+        if discussion && body == nil { r.timeoutInterval = 10 }
+        if discussion && body != nil && Privacy.isOn { throw Problem("Включён приватный режим.") }
         if wifiOnly { r.allowsCellularAccess = false }
         r.allHTTPHeaderFields = ["Accept":"application/json","Site-Id":"1","Referer":"https://mangalib.org/","Origin":"https://mangalib.org"]
         if auth {
@@ -495,9 +499,10 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         case "/auth/oauth/token": stage = "Получение сессии"
         case "/auth/me": stage = "Профиль"
         case "/bookmarks": stage = body == nil ? "Библиотека" : "Сохранение"
-        default: stage = path.hasPrefix("/bookmarks/folder/") ? "Папки" : "Чтение"
+        default: stage = discussion ? "Новости" : (path.hasPrefix("/bookmarks/folder/") ? "Папки" : "Чтение")
         }
         guard (200...299).contains(status) else { EventLog.shared.write(area,"Ошибка HTTP",failed:true,code:status); throw Problem("\(stage) · HTTP \(status). " + ([400,401].contains(status) ? "Войдите заново." : "Обновите данные и проверьте соединение.")) }
+        if discussion && body != nil && bytes.isEmpty { return [:] }
         guard let result = (try? JSONSerialization.jsonObject(with:bytes)) as? Object else { EventLog.shared.write(area,"Неизвестный формат ответа",failed:true); throw Problem("\(stage) · неожиданный ответ. Проверьте данные на сайте.") }
         return result
     }

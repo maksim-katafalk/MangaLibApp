@@ -118,7 +118,7 @@ struct LibraryView:View {
                     if filter != 3 { Toggle("Только закреплённые",isOn:$onlyPinned) }
                 } footer: { Text("Условия применяются вместе в выбранной папке. Удерживайте обложку в библиотеке, чтобы закрепить тайтл сверху.") }
                 Button("Сбросить фильтры") { reset() }.disabled(!filtered)
-            }.toggleStyle(.switch)
+            }.toggleStyle(AccentSwitchStyle())
             .oledSurface().navigationTitle("Фильтры").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Готово") { filtering = false } } }
         }.presentationDetents([.medium,.large])

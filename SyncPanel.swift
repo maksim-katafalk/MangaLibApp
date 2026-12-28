@@ -238,7 +238,7 @@ struct SyncPanel:View {
                 }
             }
         }.oledSurface().navigationTitle("Синхронизация").navigationBarTitleDisplayMode(.inline)
-        .toggleStyle(.switch)
+        .toggleStyle(AccentSwitchStyle())
         .onChange(of:folder) { _,_ in store.resetTarget(owner); LifeCycle.planStats(); store.run(api) }
         .onChange(of:enabled) { _,on in LifeCycle.planStats(); if on { store.run(api) } else { store.stop() } }
         .onAppear { if enabled && connected { store.run(api) } }

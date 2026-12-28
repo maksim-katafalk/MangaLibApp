@@ -344,7 +344,7 @@ struct SettingsView:View {
             Section {
                 NavigationLink { LogView() } label: { Label("Журнал событий",systemImage:"doc.text.magnifyingglass").foregroundStyle(chosen) }
             } footer: { VersionFooter() }
-        }.toggleStyle(.switch)
+        }.toggleStyle(AccentSwitchStyle())
 
         .tint(chosen)
         .oledSurface().navigationTitle("Настройки").task { cache = await PageBytes.shared.size() }
@@ -421,7 +421,7 @@ private struct DownloadSettings:View {
             }
         }
         .oledSurface().navigationTitle("Настройки загрузок").navigationBarTitleDisplayMode(.inline)
-        .toggleStyle(.switch)
+        .toggleStyle(AccentSwitchStyle())
         .task(id:entries.map(\.id)) { await size(entries) }
         .onChange(of:[wifi,serial,foreground]) { _,_ in shelf.policyChanged() }
         .alert("Удалять прочитанные главы?",isPresented:$confirm) {

@@ -123,11 +123,28 @@ struct TranslationGroup:Identifiable {
         if chosen.contains("*") { return ids }
         let matches = ids.intersection(chosen)
         if !matches.isEmpty { return matches }
-        for item in resume {
-            if let row = entries.first(where:{$0.id == item}) { return [row.translatorID] }
-        }
         guard let first = groups.first else { return [] }
+        let tied = Set(groups.prefix { $0.count == first.count }.map(\.id))
+        for item in resume where tied.count > 1 {
+            if let row = entries.first(where:{$0.id == item}), tied.contains(row.translatorID) {
+                return [row.translatorID]
+            }
+        }
         return [first.id]
+    }
+
+    // One rendition per site position, including extras and decimal chapters.
+    // Rankings are global, so a substitute never displaces the preferred team later.
+    static func automatic(_ entries:[Edition], groups:[Self], preferred:String?) -> [Edition] {
+        let rank = Dictionary(uniqueKeysWithValues:groups.enumerated().map { ($0.element.id,$0.offset+1) })
+        var best = [Int:(priority:Int,entry:Edition)]()
+        for row in entries {
+            let team = row.translatorID
+            let priority = team == preferred ? 0 : (rank[team] ?? Int.max)
+            if let current = best[row.order], current.priority <= priority { continue }
+            best[row.order] = (priority,row)
+        }
+        return best.keys.sorted().compactMap { best[$0]?.entry }
     }
 }
 
@@ -173,6 +190,10 @@ struct Spot: Equatable,Codable {
         self.leaf = leaf
         self.fraction = fraction
     }
+    static func landing(_ item:Int,pages:[Leaf],backward:Bool,initial:Spot?) -> Spot {
+        if backward,let last = pages.last { return Spot(item,last.page,last.id,1) }
+        return initial ?? Spot(item,1)
+    }
     func write(_ key:String) {
         if let data = try? JSONEncoder().encode(self) {
             UserDefaults.standard.set(data,forKey:key)
@@ -203,6 +224,25 @@ enum ReaderEdges {
         precondition(TranslationGroup.selection(v,groups:groups,chosen:["old"],resume:[124]) == ["branch.6"])
         precondition(TranslationGroup.selection(v,groups:groups,chosen:["branch.5","branch.6"],resume:[127]).count == 2)
         precondition(TranslationGroup.selection(v,groups:groups,chosen:["*"],resume:[]).count == 3)
+        precondition(TranslationGroup.automatic(v,groups:groups,preferred:"branch.6").map(\.id) == [124,125,127])
+        // Regression: a saved page from a short run must not restrict the rest of the table.
+        let counts = [17,39,88,130]
+        let mix = counts.enumerated().flatMap { team,total in
+            (0..<total).map { i in
+                let pos = counts.prefix(team).reduce(0,+)+i+1
+                return Edition(id:pos,order:pos,volume:"1",num:String(pos),branch:nil,team:"t\(team)")
+            }
+        }
+        var variants = mix
+        for id in 500...640 {
+            variants.append(Edition(id:id,order:200,volume:"1",num:"200",branch:nil,team:"t0"))
+        }
+        let ranked = TranslationGroup.groups(variants)
+        let favorite = TranslationGroup.selection(variants,groups:ranked,chosen:[],resume:[1])
+        precondition(favorite == ["team.t3"] && ranked.first?.count == 130)
+        let full = TranslationGroup.automatic(variants,groups:ranked,preferred:favorite.first)
+        precondition(full.map(\.id) == Array(1...274) && full[199].team == "t3")
+        precondition(TranslationGroup.selection(variants,groups:ranked,chosen:["team.t1"],resume:[1]) == ["team.t1"])
         precondition(PageRules.previous(atStart:true,dx:10,dy:85))
         precondition(!PageRules.previous(atStart:false,dx:10,dy:85))
         precondition(!PageRules.previous(atStart:true,dx:75,dy:85))
@@ -215,6 +255,10 @@ enum ReaderEdges {
         precondition(image?.url.absoluteString == "https://img3.cdnlibs.org/manga/a/b.jpg")
         precondition((image?.ratio ?? 0) > 27 && Leaf(page,index:0,item:124) == nil)
         precondition(Leaf.location("http://other.example/manga/") == nil)
+        let testPages = [image!]
+        precondition(Spot.landing(123,pages:testPages,backward:true,initial:nil) == Spot(123,1,1,1))
+        precondition(Spot.landing(123,pages:testPages,backward:false,initial:nil) == Spot(123,1))
+        precondition(Spot.landing(123,pages:testPages,backward:false,initial:Spot(123,1,1,0.6)).fraction == 0.6)
         let key = UUID().uuidString
         Spot(123,1,1,0.42).write(key)
         Spot(124,4).write(key)
