@@ -80,7 +80,15 @@ struct Home:View {
         lastChecked = Date()
         Task { await Following.shared.check() }
     }
-    var body:some View {
+    private func openLink(_ url:URL) {
+        guard url.scheme == "mangalibapp" else { return }
+        if url.host == "downloads" { showDownloads = true; return }
+        guard url.host == "stop",let id = UUID(uuidString:url.lastPathComponent) else { return }
+        let owner = api.owner
+        let batches = DownloadQueue.shared.batches
+        if batches.contains(where:{ batch in batch.id == id && batch.owner == owner }) { stopJob = id }
+    }
+    private var tabs:some View {
         TabView(selection:$selection) {
             Tab("Главная",systemImage:"house",value:0) { NavigationStack { Discover() } }
             Tab("Библиотека",systemImage:"books.vertical",value:1) { NavigationStack { LibraryView() }.id(stackID[1]) }
@@ -88,7 +96,9 @@ struct Home:View {
             Tab("Настройки",systemImage:"gearshape",value:3) { NavigationStack { SettingsView() } }
             Tab("Поиск",systemImage:"magnifyingglass",value:4,role:.search) { CatalogSearch().id(stackID[4]) }
         }
-        .onAppear {
+    }
+    private var activeTabs:some View {
+        tabs.onAppear {
             guard !started else { return }
             started = true
             EventLog.shared.write(.app,"Запуск приложения")
@@ -121,7 +131,9 @@ struct Home:View {
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
             IslandController.shared.foreground()
         }
-        .onChange(of:api.user) { _,_ in DownloadQueue.shared.wake(api) }
+    }
+    private var syncedTabs:some View {
+        activeTabs.onChange(of:api.user) { _,_ in DownloadQueue.shared.wake(api) }
         .onChange(of:api.owner) { _,_ in
             LifeCycle.planStats()
             SyncStore.shared.stop()
@@ -142,14 +154,9 @@ struct Home:View {
             LifeCycle.plan()
             Task { await PageBytes.shared.releaseMemory() }
         }
-        .onOpenURL { url in
-            guard url.scheme == "mangalibapp" else { return }
-            if url.host == "downloads" { showDownloads = true }
-            else if url.host == "stop",let id = UUID(uuidString:url.lastPathComponent),
-                    DownloadQueue.shared.batches.contains(where:{$0.id == id && $0.owner == api.owner}) {
-                stopJob = id
-            }
-        }
+    }
+    var body:some View {
+        syncedTabs.onOpenURL(perform:openLink)
         .sheet(isPresented:$showDownloads) {
             NavigationStack { OfflineView().toolbar { ToolbarItem(placement:.cancellationAction) { Button("Закрыть") { showDownloads = false } } } }
         }
