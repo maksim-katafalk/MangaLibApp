@@ -265,10 +265,6 @@ enum ReaderEdges {
         precondition(Spot.read(key)?.item == 124 && Spot.read(key+".123")?.fraction == 0.42)
         precondition(PageRules.suspicious("Подписывайтесь на наш канал! t.me/team"))
         precondition(!PageRules.suspicious("Я переводчик. Встретимся завтра?"))
-        precondition(PageRules.next(mode:0,x:0,y:344,endX:0,endY:300))
-        precondition(!PageRules.next(mode:0,x:0,y:300,endX:0,endY:300))
-        precondition(PageRules.next(mode:1,x:250,y:0,endX:200,endY:0))
-        precondition(PageRules.next(mode:2,x:-45,y:0,endX:200,endY:0))
         var third = page
         third["slug"] = 3
         third["id"] = 3
@@ -298,6 +294,17 @@ enum ReaderEdges {
         precondition(!PageRules.suspicious("Учитель, нам нужны новые книги. Перевод пока не готов."))
         precondition(!PageRules.suspicious("Редактор перевода пришел в клинику."))
         precondition(!PageRules.suspicious("Выбери класс бета-тестера."))
+        for mode in 0...2 {
+            let slots = (0...3).map{PageRules.slot($0,count:3,mode:mode,divider:true)}
+            precondition(slots == (mode == 2 ? [3,2,1,0] : [0,1,2,3]))
+            precondition(PageRules.slot(0,count:1,mode:mode,divider:false) == 0)
+            precondition(PageRules.progress(0.25,mode:mode) == (mode == 2 ? 0.75 : 0.25))
+            precondition(!PageRules.turn(mode:mode,dx:12,dy:12))
+        }
+        precondition(PageRules.turn(mode:1,dx:-40,dy:3))
+        precondition(PageRules.turn(mode:2,dx:40,dy:3))
+        precondition(PageRules.turn(mode:0,dx:0,dy:-40))
+        precondition(!PageRules.turn(mode:2,dx:-40,dy:0))
         print("Reader checks passed")
     }
 }
@@ -329,15 +336,19 @@ enum PageRules {
             (link && (call || roles > 0 || invite || social && any(["vkcom","tinycc"]))) ||
             (call && (social || roles > 0)) || (formatted && roles >= 3)
     }
+    static func slot(_ index:Int,count:Int,mode:Int,divider:Bool) -> Int {
+        mode == 2 ? count - 1 - index + (divider ? 1 : 0) : index
+    }
+    static func progress(_ x:Double,mode:Int) -> Double {
+        max(0,min(1,mode == 2 ? 1-x : x))
+    }
+    static func turn(mode:Int,dx:Double,dy:Double) -> Bool {
+        if mode == 0 { return dy < -26 && -dy > abs(dx) }
+        let distance = mode == 2 ? dx : -dx
+        return distance > 26 && distance > abs(dy)
+    }
     static func previous(atStart:Bool,dx:Double,dy:Double) -> Bool {
         atStart && dy >= 72 && dy > abs(dx)*1.5
-    }
-    static func next(mode:Int,x:Double,y:Double,endX:Double,endY:Double) -> Bool {
-        switch mode {
-        case 0: return y - max(0,endY) >= 44
-        case 1: return x - max(0,endX) >= 44
-        default: return x <= -44
-        }
     }
     static func index(_ leaves:[Leaf], at page:Int) -> Int {
         leaves.firstIndex { $0.page >= page } ?? max(0,leaves.count-1)

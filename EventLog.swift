@@ -3,7 +3,7 @@ import Foundation
 // Only fixed messages and numeric diagnostics can enter the file. URL, response
 // and userInfo from an Error may contain credentials, so never serialize them.
 enum LogArea:String, Codable,CaseIterable {
-    case app = "Приложение", network = "Сеть", account = "Аккаунт", sync = "Синхронизация"
+    case news = "Новости", app = "Приложение", network = "Сеть", account = "Аккаунт", sync = "Синхронизация"
     case reader = "Читалка", download = "Загрузки", island = "Dynamic Island", alerts = "Уведомления"
 }
 struct LogLine:Codable,Identifiable {
@@ -22,9 +22,10 @@ struct LogBuffer {
         }
     }
     mutating func add(_ area:LogArea,_ label:StaticString,failed:Bool = false,code:Int? = nil,
-                      error:Error? = nil,now:Date = Date()) {
+                      error:Error? = nil,duration:Int? = nil,now:Date = Date()) {
         var text = String(describing:label)
         if let code { text += " · \(code)" }
+        if let duration { text += " · \(duration) мс" }
         if let error {
             let item = error as NSError
             if error is CancellationError || (item.domain == NSURLErrorDomain && item.code == NSURLErrorCancelled) { return }
@@ -56,6 +57,8 @@ struct LogBuffer {
         log.add(.network,"Запрос",error:NSError(domain:"forbidden",code:456,userInfo:[NSLocalizedDescriptionKey:"forbidden",NSURLErrorFailingURLErrorKey:url]))
         let text = LogBuffer.report(log.rows,header:"Test")
         precondition(!text.contains("forbidden") && text.contains("456") && text.contains("ERROR"))
+        log.add(.news,"Обсуждение",code:200,duration:430)
+        precondition(log.rows.last?.text == "Обсуждение · 200 · 430 мс")
         for n in 0...400 { log.add(.reader,"Событие",code:n) }
         let data = try JSONEncoder().encode(log.rows)
         precondition(LogBuffer(data).rows.count == LogBuffer.limit)
@@ -74,10 +77,10 @@ import UniformTypeIdentifiers
     @Published private(set) var buffer:LogBuffer
     private let disk = DispatchQueue(label:"MangaLib.EventLog",qos:.utility)
     private init() { buffer = LogBuffer(try? Data(contentsOf:URL.cachesDirectory.appendingPathComponent("mangalib-events-v1.json"))) }
-    func write(_ area:LogArea,_ label:StaticString,failed:Bool = false,code:Int? = nil,error:Error? = nil) {
+    func write(_ area:LogArea,_ label:StaticString,failed:Bool = false,code:Int? = nil,error:Error? = nil,duration:Int? = nil) {
         guard !Privacy.isOn,!UserDefaults.standard.bool(forKey:"log.disabled") else { return }
         var copy = buffer
-        copy.add(area,label,failed:failed,code:code,error:error)
+        copy.add(area,label,failed:failed,code:code,error:error,duration:duration)
         guard copy.rows.last?.id != buffer.rows.last?.id else { return }
         buffer = copy
         let rows = copy.rows, url = file
@@ -117,7 +120,10 @@ struct LogView:View {
         let cutoff = Date().addingTimeInterval(-7*86400)
         let rows = log.buffer.rows.filter{$0.time >= cutoff && (!errors || $0.failed) && (area == nil || area == $0.area)}
         let summary = "\(EventLog.version) · iOS \(UIDevice.current.systemVersion)"
-        let output = LogBuffer.report(rows,header:summary)
+        let settings = UserDefaults.standard
+        let mode = settings.integer(forKey:"reader.mode")
+        let flags = "Режим \(mode) · OCR \(settings.bool(forKey:"hideCredits")) · предзагрузка \(!settings.bool(forKey:"reader.noPrefetch")) · акцент \(settings.integer(forKey:"accent"))"
+        let output = LogBuffer.report(rows,header:summary + "\n" + flags)
         List {
             Section {
                 Toggle("Вести журнал",isOn:Binding(get:{!disabled},set:{disabled = !$0})).disabled(privacy)

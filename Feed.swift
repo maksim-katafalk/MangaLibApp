@@ -142,7 +142,7 @@ private struct FeatureCard:View {
         .task(id:"\(book.id).\(focused).\(api.network.revision)") {
             info = TitleInfo.cached(book.id)
             guard focused else { return }
-            if api.online == true,let fresh = await TitleInfo.fetch(api,book) { info = fresh }
+            if info == nil,api.online == true,let fresh = await TitleInfo.fetch(api,book) { info = fresh }
             guard !Task.isCancelled, let url = info?.banner, Pool.group(url) == .covers else { return }
             if let image = try? await Artwork.image(url,width:1000,coverOnline:api.online == true),!Task.isCancelled { art = image }
         }
@@ -151,24 +151,54 @@ private struct FeatureCard:View {
 struct FeatureRail:View {
     let books:[Book]
     @Binding var selected:Book?
-    @State private var index = 0
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var slot:Int? = 0
+    @State private var idle = true
+    @State private var visible = true
+    private var slides:[Int] { books.count > 1 ? Array(-1...books.count) : Array(books.indices) }
+    private func index(_ i:Int) -> Int { (i+books.count) % max(1,books.count) }
+    private var auto:Bool { books.count > 1 && visible && idle && !reduced && !voiceOver && phase == .active && selected == nil }
     var body:some View {
-        TabView(selection:$index) {
-            ForEach(books.indices,id:\.self) { i in
-                Button { selected = books[i] } label: {
-                    FeatureCard(book:books[i],focused:index == i).id(books[i].id)
-                }.buttonStyle(.plain).padding(.horizontal,16).tag(i)
-            }
-        }.tabViewStyle(.page(indexDisplayMode:.never))
+        ScrollView(.horizontal) {
+            HStack(spacing:0) {
+                ForEach(slides,id:\.self) { i in
+                    let book = books[index(i)]
+                    Button { selected = book } label: {
+                        FeatureCard(book:book,focused:index(slot ?? 0) == index(i)).id(book.id)
+                    }.buttonStyle(.plain).padding(.horizontal,16).containerRelativeFrame(.horizontal).id(i)
+                        .accessibilityHidden(!books.indices.contains(i))
+                }
+            }.scrollTargetLayout()
+        }.scrollIndicators(.hidden).scrollTargetBehavior(.paging)
+        .scrollPosition(id:$slot,anchor:.center)
+        .scrollDisabled(books.count < 2)
         .frame(height:size.isAccessibilitySize ? 336 : 248)
         .overlay(alignment:.bottom) {
             HStack(spacing:5) {
                 ForEach(books.indices,id:\.self) { i in
-                    Capsule().fill(.white.opacity(index == i ? 1 : 0.46)).frame(width:index == i ? 15 : 5,height:5)
+                    let current = index(slot ?? 0) == i
+                    Capsule().fill(.white.opacity(current ? 1 : 0.46)).frame(width:current ? 15 : 5,height:5)
                 }
             }.padding(.bottom,9).allowsHitTesting(false).accessibilityHidden(true)
         }
-        .onChange(of:books.map(\.id)) { _,_ in if !books.indices.contains(index) { index = 0 } }
+        .onScrollPhaseChange { _,new in
+            idle = new == .idle
+            if idle,let i = slot,!books.indices.contains(i) {
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { slot = index(i) }
+            }
+        }
+        .onScrollVisibilityChange(threshold:0.5) { visible = $0 }
+        .onChange(of:books.map(\.id)) { _,_ in slot = 0 }
+        .task(id:"\(auto).\(slot ?? 0).\(books.count)") {
+            guard auto else { return }
+            do { try await Task.sleep(for:.seconds(7)) } catch { return }
+            guard auto,let i = slot,books.indices.contains(i) else { return }
+            withAnimation(.easeInOut(duration:0.48)) { slot = i+1 }
+        }
     }
 }

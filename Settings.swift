@@ -215,6 +215,7 @@ struct SettingsView:View {
     @AppStorage("chapterAlerts") var chapters = false
     @State private var denied = false
     @State private var cache = 0
+    @AppStorage("reader.chapterArrows") private var arrows = false
     @State private var confirmLogout = false
     @ObservedObject private var shelf = Shelf.shared
     var account:some View {
@@ -228,9 +229,12 @@ struct SettingsView:View {
                         Text("ID \(String(uid))").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                WebLink("Изменить аватар",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/settings/info/avatar")!,symbol:"person.crop.square")
-                WebLink("Редактировать профиль",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/settings/info")!,symbol:"pencil.circle")
-
+                NavigationLink { EditAccount(uid:uid,photoOnly:true) } label: {
+                    Label("Изменить аватар",systemImage:"person.crop.square").foregroundStyle(chosen)
+                }.disabled(incognito)
+                NavigationLink { EditAccount(uid:uid,photoOnly:false) } label: {
+                    Label("Редактировать профиль",systemImage:"pencil.circle").foregroundStyle(chosen)
+                }.disabled(incognito)
                 Button(api.restoring ? "Обновляем профиль…" : "Обновить профиль",systemImage:"arrow.clockwise") { api.retryConnection() }.disabled(api.busy || api.restoring)
             } else { SignIn() }
             NavigationLink { InsightsView() } label: { Label("Статистика чтения",systemImage:"chart.bar.fill").foregroundStyle(chosen) }
@@ -263,6 +267,7 @@ struct SettingsView:View {
                     }
                 }
             }
+            Toggle("Стрелки смены глав в читалке",isOn:$arrows)
             NavigationLink { IconPicker() } label: { Label("Иконка приложения",systemImage:"app.dashed").foregroundStyle(chosen) }
             NavigationLink { LayoutOptions() } label: {
                 HStack {
@@ -334,7 +339,13 @@ struct SettingsView:View {
                 Text("Колокольчик в карточке тайтла включает отслеживание новых глав. О загрузках приходит одно уведомление на всю группу. Live Activities показывают название и прогресс на экране блокировки и в Dynamic Island.")
             }
             Section {
-                if !incognito { LabeledContent("Тайтлов в истории",value:String(Visit.list(api.owner).count)) }
+                if !incognito {
+                    HStack {
+                        Label("Тайтлов в истории",systemImage:"clock").foregroundStyle(chosen)
+                        Spacer()
+                        Text(String(Visit.list(api.owner).count)).monospacedDigit().foregroundStyle(chosen)
+                    }
+                }
                 NavigationLink { OfflineView() } label: { Label("Загрузки",systemImage:"arrow.down.circle").foregroundStyle(chosen) }
                 NavigationLink { DownloadSettings() } label: { Label("Настройки загрузок",systemImage:"slider.horizontal.3").foregroundStyle(chosen) }
                 Button("Очистить кеш страниц · \(ByteCountFormatter.string(fromByteCount:Int64(cache),countStyle:.file))") {

@@ -343,13 +343,13 @@ struct Discover:View {
                 if let featured = shelves[0] ?? shelves[3],!featured.isEmpty {
                     FeatureRail(books:Array(featured.prefix(5)),selected:$selected)
                 }
-                if let item = news.entries.first {
-                    NavigationLink { BulletinDetail(item:item) } label: {
+                Group {
+                    NavigationLink { BulletinList(store:news) } label: {
                         HStack(spacing:12) {
                             Image(systemName:"newspaper").font(.title2).foregroundStyle(Accent.color(accent))
                             VStack(alignment:.leading,spacing:3) {
                                 Text("Новости сайта").font(.caption.weight(.semibold)).foregroundStyle(Accent.color(accent))
-                                Text(item.title).font(.subheadline.weight(.medium)).lineLimit(2)
+                                Text(news.entries.first?.title ?? "Все новости").font(.subheadline.weight(.medium)).lineLimit(2)
                             }
                             Spacer(minLength:0)
                             Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
@@ -382,9 +382,6 @@ struct Discover:View {
             if checking && api.online == true && !shelves.isEmpty {
                 ProgressView().controlSize(.small).accessibilityLabel("Обновляем подборки")
             }
-            NavigationLink { BulletinList(store:news) } label: {
-                Image(systemName:"newspaper").foregroundStyle(Accent.color(accent))
-            }.accessibilityLabel("Новости сайта")
         }
         .task(id:api.network.revision) { await news.refresh(api) }
         .task(id:api.network.revision) {

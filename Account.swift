@@ -440,8 +440,16 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         session = next
         do { try next.save(); warning = nil } catch { EventLog.shared.write(.account,"Не удалось сохранить сессию",error:error); warning = error.localizedDescription }
     }
-    func request(_ path: String, query: [String:String] = [:], body: Object? = nil, auth: Bool = true, retry: Bool = true, fields:[String] = [], extra:[URLQueryItem] = [], wifiOnly:Bool = false) async throws -> Object {
+    func request(_ path: String, query: [String:String] = [:], body: Object? = nil, auth: Bool = true, retry: Bool = true, fields:[String] = [], extra:[URLQueryItem] = [], wifiOnly:Bool = false, profileID:Int? = nil, jpeg:Data? = nil) async throws -> Object {
         guard let base = URL(string:"https://api.cdnlibs.org/api"+path), base.host == "api.cdnlibs.org" else { throw Problem("Неверный адрес запроса.") }
+        let began = ProcessInfo.processInfo.systemUptime
+        if let uid = profileID {
+            guard user == uid,auth,!Privacy.isOn,online == true,
+                  (jpeg != nil && body == nil && path == "/upload/image/avatar") ||
+                  (jpeg == nil && body != nil && path == "/user/\(uid)") else {
+                throw Problem("Проверьте аккаунт и подключение к интернету.")
+            }
+        }
         let epoch = generation
         let sent = session?.access
         let items = extra + query.map{URLQueryItem(name:$0.key,value:$0.value)} + fields.map{URLQueryItem(name:"fields[]",value:$0)}
@@ -458,24 +466,45 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
             guard let s = session else { throw Problem("Нужно войти снова.") }
             r.setValue("Bearer "+s.access, forHTTPHeaderField:"Authorization")
         }
-        if let body {
+        if let jpeg,profileID != nil {
+            let boundary = "Avatar-"+UUID().uuidString
             r.httpMethod = "POST"
+            r.setValue("multipart/form-data; boundary="+boundary,forHTTPHeaderField:"Content-Type")
+            r.httpBody = ProfileFields.multipart(jpeg,boundary:boundary)
+        } else if let body {
+            r.httpMethod = profileID == nil ? "POST" : "PUT"
             r.httpBody = try JSONSerialization.data(withJSONObject:body)
             r.setValue("application/json",forHTTPHeaderField:"Content-Type")
         }
         try Task.checkCancellation()
         if online == false && body == nil { throw URLError(.notConnectedToInternet) }
         if path == "/bookmarks", body != nil, Privacy.isOn { throw Problem("Включён приватный режим.") }
-        let area:LogArea = path.hasPrefix("/auth/") ? .account : path.hasPrefix("/bookmarks") ? .sync : .network
+        let area:LogArea = (profileID != nil || path.hasPrefix("/auth/") || path.hasPrefix("/user/")) ? .account : path.hasPrefix("/bookmarks") ? .sync : discussion ? .news : .network
+        let operation:StaticString
+        if jpeg != nil { operation = "Загрузка аватара" }
+        else if profileID != nil { operation = "Изменение профиля" }
+        else if path.hasSuffix("/chapters") { operation = "Оглавление" }
+        else if path.hasSuffix("/chapter") { operation = "Страницы главы" }
+        else if path.hasSuffix("/vote") { operation = "Оценка" }
+        else if path == "/comments" { operation = body == nil ? "Обсуждение" : "Отправка комментария" }
+        else if discussion { operation = "Новости" }
+        else { operation = "Запрос к API" }
         let bytes:Data, response:URLResponse
         do { (bytes,response) = try await Routes.shared.get(r) { try await self.http.data(for:$0) } }
         catch {
-            EventLog.shared.write(area,"Сетевой запрос не выполнен",error:error)
+            EventLog.shared.write(area,operation,error:error)
             throw error
         }
         if body == nil { try Task.checkCancellation() }
         guard generation == epoch else { throw CancellationError() }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let ms = Int((ProcessInfo.processInfo.systemUptime-began)*1000)
+        if !(200...299).contains(status) || ms > 2500 || profileID != nil || discussion || path.hasSuffix("/chapters") {
+            EventLog.shared.write(area,operation,failed:!(200...299).contains(status),code:status,duration:ms)
+        }
+        if profileID != nil && status == 422 {
+            throw Problem(jpeg == nil ? "MangaLib отклонил изменения. Проверьте имя и описание." : "MangaLib отклонил фото. Выберите другое изображение.")
+        }
         if status == 401 && auth && retry, let token = session?.refresh {
             if sent == session?.access {
                 if let refreshing { try await refreshing.value }
@@ -488,7 +517,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
                     try await task.value
                 }
             }
-            return try await request(path,query:query,body:body,auth:true,retry:false,fields:fields,extra:extra,wifiOnly:wifiOnly)
+            return try await request(path,query:query,body:body,auth:true,retry:false,fields:fields,extra:extra,wifiOnly:wifiOnly,profileID:profileID,jpeg:jpeg)
         }
         if let message = ConnectionNotice.http(status) {
             EventLog.shared.write(area,"Ошибка HTTP",failed:true,code:status)
@@ -499,7 +528,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         case "/auth/oauth/token": stage = "Получение сессии"
         case "/auth/me": stage = "Профиль"
         case "/bookmarks": stage = body == nil ? "Библиотека" : "Сохранение"
-        default: stage = discussion ? "Новости" : (path.hasPrefix("/bookmarks/folder/") ? "Папки" : "Чтение")
+        default: stage = profileID != nil ? "Профиль" : discussion ? "Новости" : (path.hasPrefix("/bookmarks/folder/") ? "Папки" : "Чтение")
         }
         guard (200...299).contains(status) else { EventLog.shared.write(area,"Ошибка HTTP",failed:true,code:status); throw Problem("\(stage) · HTTP \(status). " + ([400,401].contains(status) ? "Войдите заново." : "Обновите данные и проверьте соединение.")) }
         if discussion && body != nil && bytes.isEmpty { return [:] }

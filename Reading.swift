@@ -163,7 +163,10 @@ struct Contents:View {
         let revision = api.network.revision
         guard api.online != false else { useDownloads(); return }
         let entry = incognito ? nil : ChapterCache.shared.read(cacheKey)
-        if let entry { install(entry.rows,offline:false) }
+        if let entry {
+            install(entry.rows,offline:false)
+            EventLog.shared.write(.reader,"Глав в кэше",code:totalCount)
+        }
         else { useDownloads() }
         defer { if ticket == loadID && !Task.isCancelled { loading = false } }
         do {
@@ -176,6 +179,7 @@ struct Contents:View {
                 if chapters.isEmpty && !raw.isEmpty { throw Problem("Список получен, но формат глав изменился.") }
                 if chapters.isEmpty && entry != nil { throw Problem("Сайт вернул пустой список. Показано предыдущее оглавление.") }
                 if !chapters.isEmpty || allEntries.isEmpty { install(chapters,offline:false) }
+                EventLog.shared.write(.reader,"Глав с сервера",code:totalCount)
                 if !incognito { ChapterCache.shared.store(cacheKey,chapters,revision:revision) }
             }
             loading = false
@@ -228,21 +232,15 @@ struct Contents:View {
                 VStack(alignment:.leading,spacing:7) {
                     Text(book.title).font(.headline)
                     if !metadata.isEmpty { Text(metadata).font(.subheadline).foregroundStyle(.secondary) }
+                    if let details,!details.genres.isEmpty {
+                        Text(details.genres.components(separatedBy:" · ").prefix(3).joined(separator:" · "))
+                            .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    }
                     if let countText { Text(countText).font(.footnote.weight(.medium)).foregroundStyle(.tint) }
                     if let details,!details.authors.isEmpty { Text(details.authors).font(.footnote).foregroundStyle(.secondary).lineLimit(2) }
                 }
             }
             if let details {
-                if !details.genres.isEmpty {
-                    ScrollView(.horizontal) {
-                        HStack(spacing:6) {
-                            ForEach(details.genres.components(separatedBy:" · "),id:\.self) { name in
-                                Text(name).font(.caption).foregroundStyle(.secondary).padding(.horizontal,11).padding(.vertical,5)
-                                    .background(Color.primary.opacity(0.09),in:Capsule())
-                            }
-                        }
-                    }.scrollIndicators(.hidden)
-                }
                 if !details.summary.isEmpty {
                     Button { expanded.toggle() } label: {
                         VStack(alignment:.leading,spacing:6) {
@@ -491,7 +489,10 @@ struct Reader:View {
     @StateObject private var ahead = NextChapter()
     @AppStorage("reader.noPrefetch") private var noPrefetch = false
     @AppStorage("downloads.wifi") private var wifiOnly = false
+    @AppStorage("reader.chapterArrows") private var arrows = false
     @State private var interlude:ChapterBreak?
+    @State private var revealEdge:Edge = .top
+    @State private var divider:ChapterBreak?
     @State private var returningToEnd = false
     @State private var pendingPlace:Spot?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -555,6 +556,7 @@ struct Reader:View {
         if interlude != nil {
             pendingPlace = loaded ? place : nil
             spot = place
+            if loaded { finishTransition() }
             return
         }
         ready = loaded
@@ -562,6 +564,8 @@ struct Reader:View {
             startedReading = e.id
             let elapsed = Int((ProcessInfo.processInfo.systemUptime-began)*1000)
             timing = "\(source) · \(elapsed) мс"
+            let event:StaticString = source == "Скачано" ? "Открытие с диска" : (source == "Предзагрузка" ? "Открытие из предзагрузки" : "Открытие из сети")
+            EventLog.shared.write(.reader,event,duration:elapsed)
         }
         if !loaded { meter.stop() }
         spot = place
@@ -592,7 +596,7 @@ struct Reader:View {
     }
     func finishTransition() {
         guard interlude != nil else { return }
-        withAnimation(reduceMotion ? nil : .easeOut(duration:0.23)) { interlude = nil }
+        withAnimation(reduceMotion ? nil : .easeOut(duration:0.28)) { interlude = nil }
         if let position = pendingPlace {
             pendingPlace = nil
             change(position,true)
@@ -605,9 +609,11 @@ struct Reader:View {
         pendingPlace = nil
         if let old = edition, old.id != choice.id {
             returningToEnd = choice.order < old.order
-            withAnimation(reduceMotion ? nil : .easeIn(duration:0.14)) {
-                interlude = ChapterBreak(old:old,new:choice)
-            }
+            if mode == 0 { revealEdge = returningToEnd ? .bottom : .top }
+            else { revealEdge = (mode == 2) != returningToEnd ? .trailing : .leading }
+            interlude = ChapterBreak(old:old,new:choice)
+            let event:StaticString = returningToEnd ? "К предыдущей главе · режим" : "К следующей главе · режим"
+            EventLog.shared.write(.reader,event,code:mode)
         }
         let backwards = returningToEnd
         offlineBaseline = nil
@@ -617,6 +623,7 @@ struct Reader:View {
         startedReading = nil
         let prepared = ahead.take(choice)
         lastRead = nil
+        divider = choice.neighbor(1,in:list).map{ChapterBreak(old:choice,new:$0)}
         edition = choice
         leaves = []
         hidden = []
@@ -671,36 +678,19 @@ struct Reader:View {
         }
     }
     var body:some View {
-        ZStack {
-            Color(uiColor:leaves.isEmpty ? .systemBackground : PaperColor.resolve(paper)).ignoresSafeArea()
-            if let e = edition, !leaves.isEmpty, !checkingFirst {
-                PageCanvas(leaves:visible,mode:mode,start:spot,jump:jump,
-                           background:PaperColor.resolve(paper),gap:mode == 0 ? CGFloat(min(16,max(0,gap))) : 0,
-                           tapEdges:edges,revision:api.online == true ? api.network.revision : 0,changed:change,reachedEnd:{reachedEnd(e)},tap:{bars.toggle()},next:{
-                    if !noAdvance, edition?.id == e.id, requestTarget == nil, let next = e.neighbor(1,in:list) { navigate(next) }
-                },previous:{
-                    if !noBackSwipe, edition?.id == e.id, requestTarget == nil, let previous = e.neighbor(-1,in:list) { navigate(previous) }
-                })
-                .id("\(e.id)-\(mode)").ignoresSafeArea()
-                .allowsHitTesting(interlude == nil).accessibilityHidden(interlude != nil)
-            }
-            if interlude == nil && (loading || checkingFirst) { ProgressView().padding(20).background(.regularMaterial,in:Capsule()) }
-            if leaves.isEmpty && !loading, let e = edition {
-                VStack(spacing:18) {
-                    Text(problem ?? "Нет страниц").multilineTextAlignment(.center)
-                    Button("Повторить") { open(e,spot.item == e.id ? spot : nil) }
-                }.padding()
-            }
-            if interlude == nil && (bars || leaves.isEmpty) { controls }
-            if let pause = interlude {
-                BreakScreen(pause:pause,proceed:finishTransition)
-                    .transition(.opacity).zIndex(2)
-            }
-        }
-        .tint(Accent.color(accent))
+        NavigationStack {
+            readerSurface
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { header }
+                .toolbar((bars || (leaves.isEmpty && interlude == nil)) ? .visible : .hidden,for:.navigationBar)
+                .toolbarBackground(.hidden,for:.navigationBar)
+        }.tint(Accent.color(accent))
         .task(id:interlude?.new.id) {
-            guard interlude != nil, !UIAccessibility.isVoiceOverRunning else { return }
-            do { try await Task.sleep(for:.milliseconds(2200)) } catch { return }
+            guard let target = interlude?.new.id else { return }
+            // If image decoding fails, expose the page retry button.
+            do { try await Task.sleep(for:.seconds(5)) } catch { return }
+            guard interlude?.new.id == target else { return }
+            EventLog.shared.write(.reader,"Долгое ожидание первого кадра",failed:true)
             finishTransition()
         }
         .overlay(alignment:.topTrailing) {
@@ -811,14 +801,48 @@ struct Reader:View {
             } else { Text("Изменится перевод. \(target.title) · \(target.displayTeam)") }
         }
     }
-    var header:some View {
-        HStack(spacing:15) {
-            Button { dismiss() } label: { Image(systemName:"chevron.left").frame(width:32,height:42) }.accessibilityLabel("Главы")
-            VStack(alignment:.leading,spacing:3) {
-                Text(edition?.title ?? "").bold()
-                Text(edition?.displayTeam ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+    @ViewBuilder private var readerSurface:some View {
+        ZStack {
+            Color(uiColor:interlude != nil ? .black : PaperColor.resolve(paper)).ignoresSafeArea()
+            if let e = edition, !leaves.isEmpty, !checkingFirst {
+                PageCanvas(leaves:visible,mode:mode,start:spot,jump:jump,
+                           background:PaperColor.resolve(paper),gap:mode == 0 ? CGFloat(min(16,max(0,gap))) : 0,
+                           divider:noAdvance ? nil : divider,
+                           tapEdges:edges,revision:api.online == true ? api.network.revision : 0,changed:change,reachedEnd:{reachedEnd(e)},tap:{bars.toggle()},next:{
+                    if !noAdvance, edition?.id == e.id, requestTarget == nil, let next = divider?.new { navigate(next) }
+                },previous:{
+                    if !noBackSwipe, edition?.id == e.id, requestTarget == nil, let previous = e.neighbor(-1,in:list) { navigate(previous) }
+                })
+                .id("\(e.id)-\(mode)").ignoresSafeArea()
+                .allowsHitTesting(interlude == nil).accessibilityHidden(interlude != nil)
             }
-            Spacer()
+            if interlude == nil && (loading || checkingFirst) { ProgressView().padding(20).background(.regularMaterial,in:Capsule()) }
+            if leaves.isEmpty && !loading, let e = edition {
+                VStack(spacing:18) {
+                    Text(problem ?? "Нет страниц").multilineTextAlignment(.center)
+                    Button("Повторить") { open(e,spot.item == e.id ? spot : nil) }
+                }.padding()
+            }
+            if let pause = interlude {
+                BreakScreen(pause:pause).ignoresSafeArea()
+                    .transition(reduceMotion ? .identity : .asymmetric(insertion:.identity,removal:.move(edge:revealEdge)))
+                    .accessibilityHidden(true).zIndex(1)
+            }
+            if bars || (leaves.isEmpty && interlude == nil) { controls.zIndex(2) }
+        }
+    }
+
+    @ToolbarContentBuilder private var header:some ToolbarContent {
+        ToolbarItem(placement:.cancellationAction) {
+            Button { dismiss() } label: { Image(systemName:"xmark") }.accessibilityLabel("Закрыть читалку")
+        }
+        ToolbarItem(placement:.principal) {
+            VStack(spacing:2) {
+                Text(edition?.title ?? "").font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                Text(edition?.displayTeam ?? "").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        ToolbarItemGroup(placement:.topBarTrailing) {
             Menu {
                 Button("Параметры чтения",systemImage:"slider.horizontal.3") { preferences = true }
                 Picker("Чтение",selection:$mode) {
@@ -837,7 +861,7 @@ struct Reader:View {
                     }
                 }
                 if filter && !hidden.isEmpty { Toggle("Показать скрытые (\(hidden.count))",isOn:$revealing) }
-            } label: { Image(systemName:"slider.horizontal.3").frame(width:36,height:44).contentShape(Rectangle()) }.accessibilityLabel("Настройки чтения")
+            } label: { Image(systemName:"slider.horizontal.3") }.accessibilityLabel("Настройки чтения")
             if incognito { Image(systemName:"eye.slash.fill") }
             else if edition?.inferred == true { Image(systemName:"iphone").accessibilityLabel("Позиция только на устройстве") }
             else if offline { Image(systemName:"arrow.down.circle.fill") }
@@ -856,30 +880,39 @@ struct Reader:View {
                     }
                 } label: { Image(systemName:"bookmark") }.disabled(!ready)
             }
-        }.padding(.horizontal).padding(.vertical,8).background(.ultraThinMaterial)
+        }
     }
     func footer(_ e:Edition) -> some View {
-        HStack(spacing:14) {
-            let prev = e.neighbor(-1,in:list)
-            let next = e.neighbor(1,in:list)
-            Button { if let prev { navigate(prev) } } label: { Image(systemName:"backward.end.fill").frame(width:32,height:44).contentShape(Rectangle()) }.disabled(prev == nil).accessibilityLabel("Предыдущая глава")
+        HStack(spacing:10) {
+            if arrows { chapterButton(e,mode == 2 ? 1 : -1) }
             if leaves.count > 1 {
-                Slider(value:Binding(get:{draft ?? Double(spot.page)},set:{draft = $0}),in:1...Double(leaves.count),step:1,onEditingChanged:{ editing in
-                    if !editing, let value = draft {
+                ReadingScrubber(page:Int(draft ?? Double(spot.page)),count:leaves.count,mode:mode,color:Accent.color(accent)) { page,commit in
+                    if commit {
                         ready = false
-                        spot = Spot(e.id,Int(value))
+                        let shown = visible
+                        let actual = shown.isEmpty ? page : shown[PageRules.index(shown,at:page)].page
+                        spot = Spot(e.id,actual)
                         draft = nil
                         jump += 1
-                    }
-                })
-            }
-            Text("\(Int(draft ?? Double(spot.page))) / \(leaves.count)").font(.caption.monospacedDigit())
-            Button { if let next { navigate(next) } } label: { Image(systemName:"forward.end.fill").frame(width:32,height:44).contentShape(Rectangle()) }.disabled(next == nil).accessibilityLabel("Следующая глава")
-        }.padding(.horizontal,14).padding(.vertical,6).background(.regularMaterial).disabled(adding)
+                    } else { draft = Double(page) }
+                }
+            } else { Spacer().frame(height:44) }
+            Text("\(Int(draft ?? Double(spot.page)))/\(leaves.count)").font(.caption.monospacedDigit())
+                .foregroundStyle(Accent.color(accent)).fixedSize()
+            if arrows { chapterButton(e,mode == 2 ? -1 : 1) }
+        }.padding(.horizontal,arrows ? 6 : 16)
+            .background(.regularMaterial,in:Capsule()).padding(.horizontal,16).padding(.bottom,5).disabled(adding || interlude != nil)
+    }
+    private func chapterButton(_ e:Edition,_ delta:Int) -> some View {
+        let target = e.neighbor(delta,in:list)
+        let back = delta < 0
+        return Button { if let target { navigate(target) } } label: {
+            Image(systemName:back != (mode == 2) ? "backward.end.fill" : "forward.end.fill")
+                .frame(width:44,height:44).contentShape(Rectangle())
+        }.disabled(target == nil).accessibilityLabel(back ? "Предыдущая глава" : "Следующая глава")
     }
     var controls:some View {
         VStack {
-            header
             if !leaves.isEmpty, let note = problem ?? writer.note {
                 Text(note).font(.footnote).padding(10).background(.regularMaterial,in:RoundedRectangle(cornerRadius:12)).padding(.horizontal)
             }
@@ -892,35 +925,37 @@ struct Reader:View {
     }
 }
 
-private struct ChapterBreak {
-    let old:Edition
-    let new:Edition
-    var backward:Bool { old.order > new.order }
-}
-private struct BreakScreen:View {
-    let pause:ChapterBreak
-    let proceed:()->Void
-    var body:some View {
-        Button(action:proceed) {
-            VStack(alignment:.leading,spacing:22) {
-                part(pause.backward ? "Текущая глава" : "Прочитано",pause.old)
-                part(pause.backward ? "Предыдущая глава" : "Следующая глава",pause.new)
-            }
-            .padding(.horizontal,32).frame(maxWidth:580,alignment:.leading)
-            .frame(maxWidth:.infinity,maxHeight:.infinity)
-            .background(Color.black.ignoresSafeArea()).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("Коснитесь дважды, чтобы продолжить")
-        .simultaneousGesture(DragGesture(minimumDistance:38).onEnded { _ in proceed() })
+private struct ReadingScrubber:View {
+    let page:Int
+    let count:Int
+    let mode:Int
+    let color:Color
+    let move:(Int,Bool)->Void
+    private func pageAt(_ x:CGFloat,_ width:CGFloat) -> Int {
+        let progress = PageRules.progress(Double((x-5)/max(1,width-10)),mode:mode)
+        return 1+Int((progress*Double(count-1)).rounded())
     }
-    private func part(_ label:String,_ edition:Edition) -> some View {
-        VStack(alignment:.leading,spacing:5) {
-            Text(label).font(.headline).foregroundStyle(.white)
-            Text(edition.lineTitle).font(.body).foregroundStyle(Color(white:0.72)).lineLimit(4)
-            if pause.old.translatorID != pause.new.translatorID {
-                Text(edition.displayTeam).font(.subheadline).foregroundStyle(Color(white:0.64))
-            }
-        }.multilineTextAlignment(.leading)
+    var body:some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let progress = CGFloat(max(0,min(1,Double(page-1)/Double(max(1,count-1)))))
+            let track = max(1,width-10)
+            ZStack(alignment:.leading) {
+                Capsule().fill(color.opacity(0.22)).frame(height:3)
+                Capsule().fill(color).frame(width:track*progress,height:3)
+                Circle().fill(color).frame(width:10,height:10).offset(x:track*progress-5)
+            }.frame(width:track,height:44).padding(.horizontal,5)
+                .scaleEffect(x:mode == 2 ? -1 : 1,y:1)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance:0,coordinateSpace:.named("scrubber"))
+                    .onChanged { move(pageAt($0.location.x,width),false) }
+                    .onEnded { move(pageAt($0.location.x,width),true) })
+                .coordinateSpace(name:"scrubber")
+        }.frame(height:44)
+        .accessibilityElement(children:.ignore).accessibilityLabel("Страница")
+        .accessibilityValue("\(page) из \(count)")
+        .accessibilityAdjustableAction { direction in
+            move(min(count,max(1,page+(direction == .increment ? 1 : -1))),true)
+        }
     }
 }

@@ -98,6 +98,62 @@ private final class LeafView:UIView {
     }
 }
 
+struct ChapterBreak:Equatable {
+    let old:Edition
+    let new:Edition
+    var backward:Bool { old.order > new.order }
+}
+
+// Same view and layout while scrolling and while the next strip prepares its first frame.
+final class ChapterCard:UIView {
+    private let title = UILabel()
+    var proceed:(()->Void)?
+    var info:ChapterBreak? {
+        didSet {
+            guard info != oldValue,let info else { return }
+            let body = NSMutableAttributedString(string:"")
+            func part(_ text:String,_ heading:Bool) {
+                body.append(NSAttributedString(string:text,attributes:[
+                    .font:UIFont.preferredFont(forTextStyle:heading ? .headline : .body),
+                    .foregroundColor:heading ? UIColor.white : UIColor(white:0.72,alpha:1)
+                ]))
+            }
+            part(info.backward ? "Текущая глава\n" : "Прочитано\n",true)
+            part(info.old.lineTitle+"\n\n",false)
+            part(info.backward ? "Предыдущая глава\n" : "Следующая глава\n",true)
+            part(info.new.lineTitle,false)
+            if info.new.translatorID != info.old.translatorID { part("\n"+info.new.displayTeam,false) }
+            title.attributedText = body
+            accessibilityLabel = body.string
+            setNeedsLayout()
+        }
+    }
+    override init(frame:CGRect) {
+        super.init(frame:frame)
+        backgroundColor = .black
+        isOpaque = true
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityHint = "Перейти к главе"
+        title.numberOfLines = 0
+        title.adjustsFontForContentSizeCategory = true
+        addSubview(title)
+    }
+    required init?(coder:NSCoder) { fatalError() }
+    override func accessibilityActivate() -> Bool { proceed?(); return proceed != nil }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = min(540,max(1,bounds.width-64))
+        let height = min(max(1,bounds.height-100),title.sizeThatFits(CGSize(width:width,height:CGFloat.greatestFiniteMagnitude)).height)
+        title.frame = CGRect(x:(bounds.width-width)/2,y:(bounds.height-height)/2,width:width,height:height).integral
+    }
+}
+struct BreakScreen:UIViewRepresentable {
+    let pause:ChapterBreak
+    func makeUIView(context:Context) -> ChapterCard { ChapterCard(frame:.zero) }
+    func updateUIView(_ ui:ChapterCard,context:Context) { ui.info = pause }
+}
+
 struct PageCanvas:UIViewRepresentable {
     let leaves:[Leaf]
     let mode:Int
@@ -105,6 +161,7 @@ struct PageCanvas:UIViewRepresentable {
     let jump:Int
     let background:UIColor
     let gap:CGFloat
+    let divider:ChapterBreak?
     let tapEdges:Bool
     let revision:Int
     let changed:(Spot,Bool)->Void
@@ -116,7 +173,12 @@ struct PageCanvas:UIViewRepresentable {
     func updateUIView(_ ui:PageStrip,context:Context) {
         let moved = ui.model.jump != jump
         let retry = ui.model.revision != revision && revision > 0
-        let resized = ui.model.gap != gap || ui.model.leaves.map(\.id) != leaves.map(\.id)
+        let resized = ui.model.gap != gap || ui.model.divider != divider || ui.model.leaves.map(\.id) != leaves.map(\.id)
+        if resized && !moved && ui.inMotion {
+            ui.deferred = self
+            return
+        }
+        ui.deferred = nil
         ui.model = self
         ui.backgroundColor = background
         if resized { ui.rebuild() }
@@ -128,6 +190,15 @@ struct PageCanvas:UIViewRepresentable {
 
 final class PageStrip:UIScrollView,UIScrollViewDelegate {
     var model:PageCanvas
+    private let card = ChapterCard(frame:.zero)
+    private var beganOnCard = false
+    private var restoreCard = false
+    var deferred:PageCanvas?
+    var inMotion:Bool { isDragging || isDecelerating }
+    private var onCard:Bool {
+        guard model.divider != nil,!card.isHidden else { return false }
+        return model.mode == 0 ? bounds.minY >= card.frame.minY-1 : abs(bounds.midX-card.frame.midX) < 1
+    }
     private var boxes:[CGRect] = []
     private var active:[Int:LeafView] = [:]
     private var size = CGSize.zero
@@ -145,7 +216,17 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         showsHorizontalScrollIndicator = false
         showsVerticalScrollIndicator = false
         isPagingEnabled = model.mode != 0
-        alwaysBounceVertical = true
+        alwaysBounceVertical = model.mode == 0
+        semanticContentAttribute = .forceLeftToRight
+        if model.mode != 0 {
+            decelerationRate = .fast
+            let down = UISwipeGestureRecognizer(target:self,action:#selector(backSwipe))
+            down.direction = .down
+            addGestureRecognizer(down)
+        }
+        card.isHidden = true
+        card.proceed = { [weak self] in self?.model.next() }
+        addSubview(card)
         isDirectionalLockEnabled = model.mode != 0
         alwaysBounceHorizontal = model.mode != 0
         delegate = self
@@ -153,12 +234,24 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         addGestureRecognizer(gesture)
     }
     required init?(coder:NSCoder) { fatalError() }
+    @objc private func backSwipe() {
+        if let first = boxes.first, abs(bounds.minX-first.minX) <= 1, active[0]?.picture.image != nil {
+            model.previous()
+        }
+    }
     func retryMissing() {
         for page in active.values where page.picture.image == nil && page.source?.isFileURL == false { page.fetch() }
     }
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
         let pt = gesture.location(in:self)
         guard !(hitTest(pt,with:nil) is UIControl),bounds.width > 0 else { return }
+        if onCard {
+            let x = pt.x-bounds.minX
+            if model.tapEdges && (model.mode == 2 ? x > bounds.width*0.75 : x < bounds.width*0.25) {
+                setContentOffset(endOfPages,animated:true)
+            } else { model.next() }
+            return
+        }
         let edge = ReaderEdges.step(Double((pt.x-bounds.minX)/bounds.width))
         guard model.tapEdges,edge != 0 else { model.tap(); return }
         if model.mode == 0 {
@@ -170,26 +263,57 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
             setContentOffset(CGPoint(x:max(0,min(x,contentSize.width-bounds.width)),y:0),animated:true)
         }
     }
+    func scrollViewDidScroll(_ scrollView:UIScrollView) {
+        // Avoid exposing the paper colour or rebounding underneath the divider.
+        guard beganOnCard,!layingOut,!card.isHidden else { return }
+        if model.mode == 0 && bounds.minY > card.frame.minY { contentOffset.y = card.frame.minY }
+        if model.mode == 1 && bounds.minX > card.frame.minX { contentOffset.x = card.frame.minX }
+        if model.mode == 2 && bounds.minX < 0 { contentOffset.x = 0 }
+    }
     func scrollViewWillBeginDragging(_ scrollView:UIScrollView) {
+        beganOnCard = onCard
         guard let first = boxes.first else { beganAtStart = false; return }
         beganAtStart = abs(bounds.minX-first.minX) <= 1 && bounds.minY <= 1 && active[0]?.picture.image != nil
     }
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         defer { beganAtStart = false }
         let drag = panGestureRecognizer.translation(in:self)
-        if lastReady == true,PageRules.previous(atStart:beganAtStart,dx:Double(drag.x),dy:Double(drag.y)) {
+        if model.mode == 0,lastReady == true,PageRules.previous(atStart:beganAtStart,dx:Double(drag.x),dy:Double(drag.y)) {
             model.previous()
             return
         }
-        guard lastReady == true, let end = model.leaves.last,
-              active[model.leaves.count-1]?.picture.image != nil,
-              PageRules.next(mode:model.mode,x:contentOffset.x,y:contentOffset.y,
-                  endX:contentSize.width-bounds.width,endY:contentSize.height-bounds.height) else { return }
-        if last.page != end.page { model.changed(Spot(last.item,end.page,end.id),true) }
-        model.reachedEnd()
-        model.next()
+        if beganOnCard,PageRules.turn(mode:model.mode,dx:Double(drag.x),dy:Double(drag.y)) {
+            model.next()
+            return
+        }
+        if !decelerate { settle() }
+    }
+    private var endOfPages:CGPoint {
+        guard let last = boxes.last else { return .zero }
+        return CGPoint(x:last.minX,y:max(0,last.maxY-bounds.height))
+    }
+    func scrollViewWillEndDragging(_ scrollView:UIScrollView,withVelocity velocity:CGPoint,targetContentOffset:UnsafeMutablePointer<CGPoint>) {
+        guard model.mode == 0,!card.isHidden,!beganOnCard else { return }
+        let end = endOfPages.y
+        if targetContentOffset.pointee.y > end && (velocity.y > 0.12 || bounds.minY > end+36) {
+            targetContentOffset.pointee.y = card.frame.minY
+        }
+    }
+    func scrollViewDidEndDecelerating(_ scrollView:UIScrollView) { settle() }
+    func scrollViewDidEndScrollingAnimation(_ scrollView:UIScrollView) { settle() }
+    private func settle() {
+        setNeedsLayout()
+        if let deferred {
+            let keepCard = onCard
+            self.deferred = nil
+            model = deferred
+            rebuild()
+            layoutIfNeeded()
+            if keepCard && !card.isHidden { setContentOffset(card.frame.origin,animated:false) }
+        }
     }
     func rebuild() {
+        restoreCard = onCard
         size = .zero
         boxes = []
         lastReady = nil
@@ -206,7 +330,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         let i = model.leaves.firstIndex(where:{$0.id == spot.leaf}) ?? PageRules.index(model.leaves,at:spot.page)
         let rect = boxes[i]
         let y = rect.minY + rect.height*CGFloat(model.leaves[i].page == spot.page ? spot.fraction : 0)
-        setContentOffset(CGPoint(x:rect.minX,y:max(0,min(contentSize.height-bounds.height,y))),animated:false)
+        setContentOffset(CGPoint(x:rect.minX,y:max(0,min(endOfPages.y,y))),animated:false)
         setNeedsLayout()
     }
     override func layoutSubviews() {
@@ -216,30 +340,71 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         defer { layingOut = false }
         let vertical = model.mode == 0
         if bounds.size != size {
-            clear()
+            // Preserve decoded, visible images across changes to the OCR filter.
+            let previous = active
+            active.removeAll(keepingCapacity:true)
             size = bounds.size
+            let hasCard = model.divider != nil
+            card.info = model.divider
+            card.isHidden = !hasCard
             var y:CGFloat = 0
             boxes = model.leaves.enumerated().map { index,leaf in
                 let h = vertical ? (size.width*CGFloat(leaf.ratio)).rounded(.up) : size.height
-                let slot = model.mode == 2 ? model.leaves.count-1-index : index
+                let slot = PageRules.slot(index,count:model.leaves.count,mode:model.mode,divider:hasCard)
                 let x = vertical ? 0 : CGFloat(slot)*size.width
                 let frame = CGRect(x:x,y:y,width:size.width,height:h)
                 if vertical { y += h + (index+1 < model.leaves.count ? model.gap : 0) }
                 return frame
             }
-            contentSize = CGSize(width:vertical ? size.width : size.width*CGFloat(boxes.count),height:vertical ? max(y,size.height) : size.height)
-            move(last)
+            let count = boxes.count+(hasCard ? 1 : 0)
+            let slot = PageRules.slot(boxes.count,count:boxes.count,mode:model.mode,divider:hasCard)
+            card.frame = CGRect(x:vertical ? 0 : CGFloat(slot)*size.width,y:vertical ? max(y,size.height) : 0,width:size.width,height:size.height)
+            contentSize = CGSize(width:vertical ? size.width : size.width*CGFloat(count),
+                                 height:vertical ? max(y,size.height)+(hasCard ? size.height : 0) : size.height)
+            for view in previous.values {
+                if let index = model.leaves.firstIndex(where:{$0.url == view.source}),active[index] == nil {
+                    view.frame = boxes[index]
+                    view.position(bounds)
+                    active[index] = view
+                } else {
+                    view.work?.cancel()
+                    view.removeFromSuperview()
+                }
+            }
+            if restoreCard && hasCard { setContentOffset(card.frame.origin,animated:false) }
+            else { move(last) }
+            restoreCard = false
         }
         let point = CGPoint(x:bounds.midX,y:vertical ? max(0,bounds.minY)+1 : bounds.midY)
-        guard let i = boxes.firstIndex(where:{vertical ? $0.maxY > point.y : $0.contains(point)}) else { return }
-        let visible = boxes.indices.filter{boxes[$0].intersects(bounds)}
+        guard !boxes.isEmpty else { return }
+        let i:Int
+        if vertical {
+            var low = 0,high = boxes.count
+            while low < high {
+                let mid = (low+high)/2
+                if boxes[mid].maxY <= point.y { low = mid+1 } else { high = mid }
+            }
+            i = min(low,boxes.count-1)
+        } else {
+            let physical = max(0,Int(floor(point.x/size.width)))
+            let logical = PageRules.slot(physical,count:boxes.count,mode:model.mode,divider:model.divider != nil)
+            i = min(boxes.count-1,max(0,logical))
+        }
+        var visible = [i]
+        if vertical {
+            var j = i+1
+            while j < boxes.count && boxes[j].minY < bounds.maxY { visible.append(j); j += 1 }
+        } else {
+            if i > 0 { visible.append(i-1) }
+            if i+1 < boxes.count { visible.append(i+1) }
+        }
         let ahead = visible.last ?? i
-        let keep = Set(visible + [i,i-1,ahead+1,ahead+2]).filter{boxes.indices.contains($0)}
+        let keep = Set(visible + [i-2,i-1,ahead+1,ahead+2]).filter{boxes.indices.contains($0)}
         for id in Array(active.keys) where !keep.contains(id) {
             active[id]?.work?.cancel()
             active.removeValue(forKey:id)?.removeFromSuperview()
         }
-        for id in [i] + keep.sorted() {
+        for id in [i] + keep.filter({$0 != i}) {
             if active[id] == nil {
                 let v = LeafView(frame:boxes[id])
                 v.source = model.leaves[id].url
@@ -249,18 +414,20 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
                 addSubview(v)
                 v.fetch()
             }
-            active[id]?.position(bounds)
+            if vertical || active[id]?.picture.frame == .zero { active[id]?.position(bounds) }
         }
+        // A partial horizontal swipe can reverse direction. Only commit settled pages.
+        if !vertical && (inMotion || (!onCard && abs(bounds.midX-boxes[i].midX) > 1)) { return }
         let progress = vertical ? max(0,min(1,(bounds.minY-boxes[i].minY)/boxes[i].height)) : 0
         let ready = active[i]?.picture.image != nil
         if !sentEnd, let final = boxes.last, active[boxes.count-1]?.picture.image != nil,
-           vertical ? bounds.maxY >= final.maxY-1 : abs(bounds.midX-final.midX) < 1 {
+           vertical ? bounds.maxY >= final.maxY-1 : (onCard || abs(bounds.midX-final.midX) < 1) {
             sentEnd = true
             let action = model.reachedEnd
             DispatchQueue.main.async { action() }
         }
         let spot = Spot(model.start.item,model.leaves[i].page,model.leaves[i].id,Double(progress))
-        if lastReady != ready || spot.page != last.page || spot.fraction != last.fraction {
+        if lastReady != ready || spot.page != last.page || (vertical && abs(spot.fraction-last.fraction) > 0.002) {
             last = spot
             lastReady = ready
             DispatchQueue.main.async { [weak self] in self?.model.changed(spot,ready) }
