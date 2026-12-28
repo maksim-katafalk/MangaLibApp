@@ -5,6 +5,8 @@ app=build/Payload/MangaLib.app
 widget="$app/PlugIns/MangaLibProgress.appex"
 mkdir -p "$app/PlugIns" build/Progress.xcodeproj
 xcrun --sdk macosx swiftc -parse-as-library -DCONNECTIVITY_TESTS Connectivity.swift -o build/ConnectivityChecks
+xcrun --sdk macosx swiftc -parse-as-library -DGOOGLE_CLIENT_TESTS GoogleClient.swift -o build/GoogleClientChecks
+build/GoogleClientChecks
 build/ConnectivityChecks
 # Test the production data types without pulling iOS views into the macOS binary.
 {
@@ -45,7 +47,7 @@ cat > "$app/Info.plist" <<EOF
 <key>CFBundleName</key><string>MangaLib</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.7.0</string>
+<key>CFBundleShortVersionString</key><string>0.7.1</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
@@ -60,6 +62,22 @@ cat > "$app/Info.plist" <<EOF
 <key>CFBundleIconFiles</key><array><string>Icon60@2x.png</string><string>Icon60@3x.png</string></array>
 </dict></plist>
 EOF
+# Optionally bundle the project's public iOS OAuth client ID and its callback scheme.
+# Existing installs without a configured client can still use the separate setup screen.
+python3 - "$app/Info.plist" <<'PYPLIST'
+import os, pathlib, plistlib, re, sys
+p = pathlib.Path(sys.argv[1])
+config = pathlib.Path('GoogleClientID.txt')
+client = (os.environ.get('GOOGLE_IOS_CLIENT_ID') or (config.read_text() if config.exists() else '')).strip()
+if client:
+    if len(client) > 256 or not re.fullmatch(r'[0-9]+-[A-Za-z0-9_-]+[.]apps[.]googleusercontent[.]com', client):
+        raise SystemExit('Invalid public iOS OAuth client ID')
+    with p.open('rb') as f: content = plistlib.load(f)
+    content['GIDClientID'] = client
+    content['CFBundleURLTypes'].append({'CFBundleURLSchemes': ['.'.join(reversed(client.split('.')))]})
+    with p.open('wb') as f: plistlib.dump(content, f)
+    print('Google iOS OAuth configuration included')
+PYPLIST
 cat > build/Progress.plist <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -70,7 +88,7 @@ cat > build/Progress.plist <<EOF
 <key>CFBundleName</key><string>MangaLibProgress</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp.Progress</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleShortVersionString</key><string>0.7.0</string>
+<key>CFBundleShortVersionString</key><string>0.7.1</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>

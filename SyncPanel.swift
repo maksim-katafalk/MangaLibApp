@@ -12,12 +12,33 @@ struct SyncPanel:View {
     @AppStorage private var linked:String
     @AppStorage private var label:String
     @AppStorage private var last:Double
+    @AppStorage("google.client.override") private var customClient = ""
     @State private var draft = ""
+    @State private var showSetup = false
+    @State private var pendingClient:String?
+    @State private var setupError = false
+    @State private var confirmDisconnect = false
     @State private var choosing = false
     @State private var candidate:String?
     @State private var notice:String?
     private var bundle:String { Bundle.main.bundleIdentifier ?? "" }
-    private var connected:Bool { folder ? !label.isEmpty : !linked.isEmpty }
+    private var currentClient:String? { GoogleClient.choose(linked:linked,custom:customClient) }
+    private var connected:Bool {
+        folder ? !label.isEmpty : !linked.isEmpty && GoogleAccess.shared.connected(SyncStore.account(owner,linked))
+    }
+    private var availableVersions:[String] {
+        store.displayedOwner == owner ? store.versions : []
+    }
+    private func startLogin() {
+        guard api.owner == owner,!privacy,enabled,!folder else { return }
+        if let client = currentClient { store.connect(api,client) }
+        else { openSetup() }
+    }
+    private func openSetup() {
+        draft = GoogleClient.validated(customClient) ?? GoogleClient.validated(linked) ?? ""
+        setupError = false
+        showSetup = true
+    }
     init(owner:Int) {
         self.owner = owner
         let key = SyncStore.key(owner)
@@ -38,24 +59,76 @@ struct SyncPanel:View {
     }
     @ViewBuilder private var connection:some View {
         if folder {
-            Button { choosing = true } label: { Label(label.isEmpty ? "Выбрать папку" : label,systemImage:"folder") }
-        } else if linked.isEmpty {
-            TextField("Client ID для iOS",text:$draft,axis:.vertical)
-                .textInputAutocapitalization(.never).autocorrectionDisabled().font(.callout.monospaced())
-            Button("Войти через Google") {
-                store.connect(api,draft.trimmingCharacters(in:.whitespacesAndNewlines))
-            }.disabled(draft.isEmpty)
+            Button { choosing = true } label: {
+                HStack {
+                    Label(label.isEmpty ? "Выбрать папку" : label,systemImage:"folder")
+                    Spacer()
+                    Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else if connected {
+            Menu {
+                Button("Повторить вход",systemImage:"person.crop.circle.badge.checkmark") { startLogin() }
+                Button("Отключить Google",systemImage:"rectangle.portrait.and.arrow.right",role:.destructive) { confirmDisconnect = true }
+            } label: {
+                HStack {
+                    Label("Google подключён",systemImage:"checkmark.circle.fill")
+                    Spacer()
+                    Image(systemName:"ellipsis.circle").foregroundStyle(.secondary)
+                }.contentShape(Rectangle())
+            }
         } else {
-            Button("Повторить вход через Google") { store.connect(api,linked) }
-            Button("Отключить Google",role:.destructive) {
-                do {
-                    try GoogleAccess.shared.disconnect(SyncStore.account(owner,linked))
-                    linked = ""
-                    enabled = false
-                    store.resetTarget(owner)
-                } catch { notice = error.localizedDescription }
+            Button(action:startLogin) {
+                HStack {
+                    Text("Войти через Google")
+                    Spacer()
+                }.contentShape(Rectangle())
             }
         }
+    }
+    private var setup:some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Client ID",text:$draft,axis:.vertical)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().font(.callout.monospaced())
+                        .onChange(of:draft) { _,_ in setupError = false }
+                    if setupError {
+                        Text("Введите полный Client ID для iOS.").font(.footnote).foregroundStyle(.red)
+                    }
+                    Button("Сохранить и войти") {
+                        guard let client = GoogleClient.validated(draft) else { setupError = true; return }
+                        customClient = client
+                        pendingClient = client
+                        showSetup = false
+                    }
+                } header: {
+                    Text("Первое подключение")
+                } footer: {
+                    Text("Для этой сборки нужно один раз настроить вход. После сохранения достаточно нажать «Войти через Google».")
+                }
+                Section {
+                    LabeledContent("Bundle ID") { Text(bundle).font(.footnote).textSelection(.enabled) }
+                    Button("Скопировать Bundle ID") { UIPasteboard.general.string = bundle }
+                    Link("Создать клиент Google",destination:URL(string:"https://console.cloud.google.com/auth/overview/personal")!)
+                    Link("Включить Google Drive API",destination:URL(string:"https://console.cloud.google.com/apis/library/drive.googleapis.com")!)
+                } header: {
+                    Text("Дополнительно")
+                } footer: {
+                    Text("Создайте клиент iOS с указанным Bundle ID и включите Drive API в том же проекте. Скопируйте Client ID в поле выше. Доступ ограничен папкой приложения.")
+                }
+            }.navigationTitle("Подключение Google").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Закрыть") { showSetup = false } } }
+        }
+    }
+    private func disconnect() {
+        do {
+            try GoogleAccess.shared.disconnect(SyncStore.account(owner,linked))
+            linked = ""
+            enabled = false
+            store.resetTarget(owner)
+        } catch { notice = error.localizedDescription }
     }
     private func title(_ name:String) -> String {
         let value = String(name.dropFirst("MangaLib-\(owner)-".count).dropLast(5))
@@ -69,10 +142,16 @@ struct SyncPanel:View {
     }
     private var saved:some View {
         List {
-            ForEach(store.versions,id:\.self) { name in
+            ForEach(availableVersions,id:\.self) { name in
                 Button { candidate = name } label: {
                     Label(title(name),systemImage:"clock.arrow.circlepath")
                 }.disabled(store.busy || privacy)
+            }
+        }
+        .overlay {
+            if availableVersions.isEmpty {
+                ContentUnavailableView("Нет сохранённых версий",systemImage:"clock.arrow.circlepath",
+                    description:Text("Первая копия появится после успешной синхронизации."))
             }
         }.navigationTitle("Сохранённые версии").navigationBarTitleDisplayMode(.inline)
         .alert("Восстановить версию?",isPresented:Binding(get:{candidate != nil},set:{if !$0 {candidate = nil}}),presenting:candidate) { name in
@@ -82,7 +161,7 @@ struct SyncPanel:View {
             Text("\(title(name))\nТекущие данные сохранятся отдельной копией. Настройки, история и статистика заменятся на подключённых устройствах. Неотправленные позиции сбросятся. Закладки на сайте сохранятся.")
         }
         .safeAreaInset(edge:.bottom) {
-            if !store.status.isEmpty { Text(store.status).font(.footnote).padding().frame(maxWidth:.infinity).background(.bar) }
+            if store.displayedOwner == owner && !store.status.isEmpty { Text(store.status).font(.footnote).padding().frame(maxWidth:.infinity).background(.bar) }
         }
     }
     var body:some View {
@@ -98,22 +177,27 @@ struct SyncPanel:View {
                 }
             } footer: {
                 if privacy { Text("Синхронизация приостановлена в приватном режиме.") }
-                else {
-                    Text("Профиль · \(owner == 0 ? "Гость" : String(owner)). На устройствах выберите один профиль и хранилище. Синхронизируются оформление, режим чтения, параметры загрузки, история, позиции, закрепления, подписки и статистика.")
+                else if !enabled {
+                    Text("Сохраняйте настройки, историю и статистику чтения между устройствами.")
+                } else if folder {
+                    Text("Выберите одну личную папку, например в iCloud Drive, на всех устройствах. Копии содержат историю чтения.")
+                } else {
+                    Text("Войдите на всех устройствах в один аккаунт Google и используйте один профиль MangaLib. История, настройки и статистика станут общими.")
                 }
             }.disabled(store.busy || privacy)
             if enabled && !privacy {
-                if !folder && linked.isEmpty {
-                    Section {
-                        LabeledContent("Bundle ID") { Text(bundle).font(.footnote).textSelection(.enabled) }
-                        Button("Скопировать Bundle ID") { UIPasteboard.general.string = bundle }
-                        Link("Создать клиент Personal",destination:URL(string:"https://console.cloud.google.com/auth/overview/personal")!)
-                        Link("Включить Google Drive API",destination:URL(string:"https://console.cloud.google.com/apis/library/drive.googleapis.com")!)
-                    } header: { Text("Подключение Google") } footer: {
-                        Text("Выберите iOS и укажите Bundle ID этой установки. Включите Drive API в том же проекте и вставьте Client ID выше. Доступ ограничен скрытой папкой приложения.")
-                    }
+                Section {
+                    NavigationLink { saved } label: {
+                        HStack {
+                            Text("Сохранённые версии")
+                            Spacer()
+                            Text(String(availableVersions.count)).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }.disabled(store.busy)
+                } footer: {
+                    Text("Копия создаётся при первом успешном обмене за день, чтобы можно было вернуться назад.")
                 }
-                if connected || store.busy || (store.displayedOwner == owner && !store.status.isEmpty) {
+                if connected || (store.displayedOwner == owner && (store.busy || !store.status.isEmpty)) {
                     Section {
                         if connected {
                             Button("Синхронизировать сейчас") { store.run(api,automatic:false) }.disabled(store.busy)
@@ -125,19 +209,26 @@ struct SyncPanel:View {
                                 Text(store.status).font(.subheadline).foregroundStyle(.secondary)
                             }
                         }
-                        if store.displayedOwner == owner && !store.versions.isEmpty {
-                            NavigationLink { saved } label: { LabeledContent("Сохранённые версии",value:String(store.versions.count)) }
-                        }
-                    } footer: { Text("Копия создаётся при первом успешном обмене за день. Токены входа, журнал и скачанные главы остаются на устройстве.") }
-                }
-                if folder {
-                    Section { Text("Можно выбрать общую папку iCloud Drive в «Файлах». Копии содержат историю чтения в открытом виде. Используйте личную папку.").font(.footnote).foregroundStyle(.secondary) }
+                    }
                 }
             }
         }.navigationTitle("Синхронизация").navigationBarTitleDisplayMode(.inline)
         .toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
         .onChange(of:folder) { _,_ in store.resetTarget(owner); store.run(api) }
         .onChange(of:enabled) { _,on in if on { store.run(api) } else { store.stop() } }
+        .onAppear { if enabled && connected { store.run(api) } }
+        .sheet(isPresented:$showSetup,onDismiss:{
+            if let client = pendingClient {
+                pendingClient = nil
+                if api.owner == owner && enabled && !folder && !privacy {
+                    store.connect(api,client)
+                }
+            }
+        }) { setup }
+        .confirmationDialog("Отключить Google?",isPresented:$confirmDisconnect,titleVisibility:.visible) {
+            Button("Отключить",role:.destructive) { disconnect() }
+            Button("Отмена",role:.cancel) {}
+        } message: { Text("Настройки и история останутся на этом устройстве.") }
         .fileImporter(isPresented:$choosing,allowedContentTypes:[.folder]) { result in
             do { try pick(result.get()) } catch { notice = "Не удалось открыть папку. Выберите другую." }
         }

@@ -123,7 +123,7 @@ private struct SyncFolder:Sendable {
         let uid = api.owner,k = Self.key(uid)
         guard !Privacy.isOn,!reading,defaults.bool(forKey:k+"enabled"),!api.hasLogin || uid > 0 else { return }
         if busy { if automatic { queued = true }; return }
-        if automatic && (!defaults.bool(forKey:k+"folder") && defaults.string(forKey:k+"client") == nil ||
+        if automatic && (!defaults.bool(forKey:k+"folder") && GoogleClient.validated(defaults.string(forKey:k+"client")) == nil ||
                          defaults.bool(forKey:k+"folder") && defaults.data(forKey:k+"bookmark") == nil) { return }
         if displayedOwner != uid { versions = [] }
         displayedOwner = uid
@@ -150,7 +150,7 @@ private struct SyncFolder:Sendable {
             guard let bookmark = defaults.data(forKey:k+"bookmark") else { throw Problem("Выберите папку.") }
             files = .folder(SyncFolder(bookmark:bookmark))
         } else {
-            guard let client = defaults.string(forKey:k+"client") else { throw Problem("Сначала войдите через Google.") }
+            guard let client = GoogleClient.validated(defaults.string(forKey:k+"client")) else { throw Problem("Сначала войдите через Google.") }
             let token = try await GoogleAccess.shared.access(client,account:Self.account(uid,client))
             files = .drive(DriveFiles(token))
         }

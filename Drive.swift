@@ -57,13 +57,14 @@ import Security
         cache = (account,access,Date().addingTimeInterval((value["expires_in"] as? Double ?? 3600) - 90))
         return access
     }
+    func connected(_ account:String) -> Bool { stored(account) != nil }
     func access(_ client:String,account:String) async throws -> String {
         if let cache,cache.account == account,cache.until > Date() { return cache.access }
         guard let refresh = stored(account) else { throw Problem("Войдите через Google.") }
         return try await token(["client_id":client,"grant_type":"refresh_token","refresh_token":refresh],account:account)
     }
     func login(_ client:String,account:String) async throws {
-        guard browser == nil,client.range(of:"^[0-9]+-[A-Za-z0-9_-]+[.]apps[.]googleusercontent[.]com$",options:.regularExpression) != nil
+        guard browser == nil,GoogleClient.validated(client) == client
         else { throw Problem("Вставьте полный Client ID для iOS из Google Cloud.") }
         let scheme = client.split(separator:".").reversed().joined(separator:".")
         let redirect = scheme + ":/oauthredirect"
@@ -77,7 +78,7 @@ import Security
         let url = URL(string:"https://accounts.google.com/o/oauth2/v2/auth")!.appending(queryItems:fields.map { URLQueryItem(name:$0.key,value:$0.value) })
         defer { browser = nil }
         let callback:URL = try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(url:url,callbackURLScheme:scheme) { result,_ in
+            let session = ASWebAuthenticationSession(url:url,callback:.customScheme(scheme)) { result,_ in
                 if let result { continuation.resume(returning:result) }
                 else { continuation.resume(throwing:Problem("Вход в Google отменён.")) }
             }
