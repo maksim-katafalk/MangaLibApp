@@ -98,6 +98,21 @@ private final class LeafView:UIView {
     }
 }
 
+// Hold only the viewport, never a bitmap of the entire chapter.
+@MainActor final class PageBridge {
+    weak var strip:PageStrip?
+    func snapshot() -> UIImage? {
+        guard let strip,strip.window != nil,!strip.bounds.isEmpty else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let box = CGRect(origin:.zero,size:strip.bounds.size)
+        return UIGraphicsImageRenderer(size:box.size,format:format).image { _ in
+            strip.drawHierarchy(in:box,afterScreenUpdates:false)
+        }
+    }
+}
+
 struct PageCanvas:UIViewRepresentable {
     let leaves:[Leaf]
     let mode:Int
@@ -111,7 +126,13 @@ struct PageCanvas:UIViewRepresentable {
     let reachedEnd:()->Void
     let tap:()->Void
     let next:()->Void
-    func makeUIView(context:Context) -> PageStrip { PageStrip(self) }
+    let previous:()->Void
+    let bridge:PageBridge
+    func makeUIView(context:Context) -> PageStrip {
+        let view = PageStrip(self)
+        bridge.strip = view
+        return view
+    }
     func updateUIView(_ ui:PageStrip,context:Context) {
         let moved = ui.model.jump != jump
         let retry = ui.model.revision != revision && revision > 0
@@ -132,6 +153,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     private var size = CGSize.zero
     private var last:Spot
     private var lastReady:Bool?
+    private var beganAtStart = false
     private var sentEnd = false
     private var layingOut = false
     init(_ input:PageCanvas) {
@@ -143,7 +165,8 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         showsHorizontalScrollIndicator = false
         showsVerticalScrollIndicator = false
         isPagingEnabled = model.mode != 0
-        alwaysBounceVertical = model.mode == 0
+        alwaysBounceVertical = true
+        isDirectionalLockEnabled = model.mode != 0
         alwaysBounceHorizontal = model.mode != 0
         delegate = self
         let gesture = UITapGestureRecognizer(target:self,action:#selector(tapped(_:)))
@@ -167,7 +190,17 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
             setContentOffset(CGPoint(x:max(0,min(x,contentSize.width-bounds.width)),y:0),animated:true)
         }
     }
+    func scrollViewWillBeginDragging(_ scrollView:UIScrollView) {
+        guard let first = boxes.first else { beganAtStart = false; return }
+        beganAtStart = abs(bounds.minX-first.minX) <= 1 && bounds.minY <= 1 && active[0]?.picture.image != nil
+    }
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        defer { beganAtStart = false }
+        let drag = panGestureRecognizer.translation(in:self)
+        if lastReady == true,PageRules.previous(atStart:beganAtStart,dx:Double(drag.x),dy:Double(drag.y)) {
+            model.previous()
+            return
+        }
         guard lastReady == true, let end = model.leaves.last,
               active[model.leaves.count-1]?.picture.image != nil,
               PageRules.next(mode:model.mode,x:contentOffset.x,y:contentOffset.y,

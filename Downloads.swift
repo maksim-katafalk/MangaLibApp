@@ -334,7 +334,7 @@ struct QuickDownloads:View {
                     }
                 }
             }
-            .navigationTitle("Скачать главы").navigationBarTitleDisplayMode(.inline)
+            .oledSurface().navigationTitle("Скачать главы").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Закрыть") { dismiss() } }
             .searchable(text:$filter,prompt:"Номер или название главы")
             .safeAreaInset(edge:.bottom) {

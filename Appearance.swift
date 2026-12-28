@@ -1,39 +1,5 @@
 import SwiftUI
 
-struct ContrastToggle:ToggleStyle {
-    let color:Color
-    let white:Bool
-    @Environment(\.isEnabled) var enabled
-    func makeBody(configuration:Configuration) -> some View {
-        Button {
-            configuration.isOn.toggle()
-        } label: {
-            HStack(spacing:14) {
-                configuration.label.foregroundStyle(.tint)
-                Spacer(minLength:0)
-                Capsule()
-                    .fill(configuration.isOn ? color : Color(white:0.34))
-                    .frame(width:56,height:28)
-                    .overlay(Capsule().strokeBorder(.primary.opacity(0.18),lineWidth:1))
-                    .overlay(alignment:configuration.isOn ? .trailing : .leading) {
-                        Capsule().fill(configuration.isOn && white ? Color.black : Color.white)
-                            .frame(width:32,height:24).padding(2)
-                    }
-                    .overlay(alignment:configuration.isOn ? .leading : .trailing) {
-                        if UIAccessibility.isOnOffSwitchLabelsEnabled {
-                            if configuration.isOn { Capsule().fill(Color.black.opacity(0.82)).frame(width:1.2,height:9).padding(.leading,11) }
-                            else { Circle().stroke(Color.white.opacity(0.75),lineWidth:1).frame(width:8,height:8).padding(.trailing,7) }
-                        }
-                    }
-                    .animation(.easeInOut(duration:0.16),value:configuration.isOn)
-            }.frame(minHeight:36).contentShape(Rectangle()).opacity(enabled ? 1 : 0.46)
-        }.buttonStyle(.plain)
-        .accessibilityRepresentation {
-            Toggle(isOn:configuration.$isOn) { configuration.label }.toggleStyle(.switch)
-        }
-    }
-}
-
 struct LayoutOptions:View {
     @AppStorage("searchList") var rows = false
     @AppStorage("searchColumns") var columns = 3
@@ -82,7 +48,7 @@ struct LayoutOptions:View {
                     Text("По умолчанию в ряд помещаются три обложки. При увеличенном размере текста для универсального доступа включается список.")
                 }
             }
-        }.navigationTitle(chapters ? "Список глав" : "Отображение поиска")
+        }.oledSurface().navigationTitle(chapters ? "Список глав" : "Отображение поиска")
         .navigationBarTitleDisplayMode(.inline)
     }
     func mini(_ count:Int) -> some View {
@@ -180,6 +146,7 @@ private struct ReaderPreferences:View {
 struct ReadingLayoutOptions:View {
     @AppStorage("reader.mode") private var mode = 0
     @AppStorage("reader.noPrefetch") private var noPrefetch = false
+    @AppStorage("reader.noBackSwipe") private var noBackSwipe = false
     @AppStorage("noAdvance") private var noAdvance = false
     @AppStorage("accent") private var accent = Accent.standard
     @Environment(\.dynamicTypeSize) private var size
@@ -234,8 +201,9 @@ struct ReadingLayoutOptions:View {
             ReaderPreferences()
             Section {
                 Toggle("Переход к следующей главе",isOn:Binding(get:{!noAdvance},set:{noAdvance = !$0}))
+                Toggle("Свайп вниз к предыдущей главе",isOn:Binding(get:{!noBackSwipe},set:{noBackSwipe = !$0}))
             } footer: {
-                Text("После последней страницы пролистайте ещё раз, чтобы открыть следующую главу. Кнопки перехода доступны в любом режиме.")
+                Text("Потяните вниз в начале первой страницы, чтобы вернуться к предыдущей главе. После последней страницы пролистайте ещё раз, чтобы открыть следующую.")
             }
             Section {
                 Toggle("Предзагрузка следующей главы",isOn:Binding(get:{!noPrefetch},set:{noPrefetch = !$0}))
@@ -243,8 +211,8 @@ struct ReadingLayoutOptions:View {
                 Text("После открытия первой страницы следующая глава начнёт загружаться в кеш. Предзагрузка расходует трафик и отключена при чтении офлайн и в приватном режиме.")
             }
         }
-        .toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
-        .navigationTitle("Режим чтения").navigationBarTitleDisplayMode(.inline)
+        .toggleStyle(.switch)
+        .oledSurface().navigationTitle("Режим чтения").navigationBarTitleDisplayMode(.inline)
 
     }
 }
@@ -279,28 +247,36 @@ struct WindowAccent:UIViewRepresentable {
     }
 }
 
-struct AccentSegments:View {
-    let title:String
-    let options:[String]
-    @Binding var selection:Int
-    @AppStorage("accent") private var accent = Accent.standard
-    @Environment(\.dynamicTypeSize) private var size
-    var body:some View {
-        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing:2)) : AnyLayout(HStackLayout(spacing:2))
-        layout {
-            ForEach(options.indices,id:\.self) { i in
-                Button {
-                    withAnimation(.easeOut(duration:0.14)) { selection = i }
-                } label: {
-                    Text(options[i]).font(.subheadline.weight(selection == i ? .semibold : .regular))
-                        .foregroundStyle(selection == i ? Accent.color(accent) : Color.primary)
-                        .padding(.horizontal,4).frame(maxWidth:.infinity,minHeight:34)
-                        .background(selection == i ? Accent.color(accent).opacity(0.16) : Color.clear,in:RoundedRectangle(cornerRadius:15))
-                        .overlay { if selection == i { RoundedRectangle(cornerRadius:15).strokeBorder(Accent.color(accent).opacity(0.55),lineWidth:1) } }
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityAddTraits(selection == i ? .isSelected : [])
+private struct OLEDSurface:ViewModifier {
+    @AppStorage("debug.oled") private var oled = false
+    func body(content:Content) -> some View {
+        content.scrollContentBackground(oled ? .hidden : .automatic)
+            .background { if oled { Color.black.ignoresSafeArea() } }
+    }
+}
+extension View {
+    func oledSurface() -> some View { modifier(OLEDSurface()) }
+}
+struct KeyboardStyle:ViewModifier {
+    @AppStorage("debug.keyboard") private var dark = false
+    @AppStorage("debug.oled") private var oled = false
+    func body(content:Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for:UITextField.textDidBeginEditingNotification)) { note in
+                guard let field = note.object as? UITextField,!field.isSecureTextEntry else { return }
+                let appearance:UIKeyboardAppearance = dark || oled ? .dark : .default
+                if field.keyboardAppearance != appearance {
+                    field.keyboardAppearance = appearance
+                    field.reloadInputViews()
+                }
             }
-        }.padding(3).background(Color(uiColor:.tertiarySystemFill),in:RoundedRectangle(cornerRadius:18))
-        .accessibilityElement(children:.contain).accessibilityLabel(title)
+            .onReceive(NotificationCenter.default.publisher(for:UITextView.textDidBeginEditingNotification)) { note in
+                guard let field = note.object as? UITextView else { return }
+                let appearance:UIKeyboardAppearance = dark || oled ? .dark : .default
+                if field.keyboardAppearance != appearance {
+                    field.keyboardAppearance = appearance
+                    field.reloadInputViews()
+                }
+            }
     }
 }

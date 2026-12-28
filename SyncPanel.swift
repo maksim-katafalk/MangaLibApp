@@ -121,7 +121,7 @@ struct SyncPanel:View {
                 } footer: {
                     Text("Создайте клиент iOS с указанным Bundle ID и включите Drive API в том же проекте. Скопируйте Client ID в поле выше. Доступ ограничен папкой приложения.")
                 }
-            }.navigationTitle("Подключение Google").navigationBarTitleDisplayMode(.inline)
+            }.oledSurface().navigationTitle("Подключение Google").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Закрыть") { showSetup = false } } }
         }
     }
@@ -168,7 +168,7 @@ struct SyncPanel:View {
                 ContentUnavailableView("Нет сохранённых версий",systemImage:"clock.arrow.circlepath",
                     description:Text("Первая копия появится после успешной синхронизации."))
             }
-        }.navigationTitle("Сохранённые версии").navigationBarTitleDisplayMode(.inline)
+        }.oledSurface().navigationTitle("Сохранённые версии").navigationBarTitleDisplayMode(.inline)
         .alert("Восстановить версию?",isPresented:Binding(get:{candidate != nil},set:{if !$0 {candidate = nil}}),presenting:candidate) { name in
             Button("Отмена",role:.cancel) {}
             Button("Восстановить",role:.destructive) { store.run(api,restore:name,automatic:false) }
@@ -237,8 +237,8 @@ struct SyncPanel:View {
                     }
                 }
             }
-        }.navigationTitle("Синхронизация").navigationBarTitleDisplayMode(.inline)
-        .toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
+        }.oledSurface().navigationTitle("Синхронизация").navigationBarTitleDisplayMode(.inline)
+        .toggleStyle(.switch)
         .onChange(of:folder) { _,_ in store.resetTarget(owner); LifeCycle.planStats(); store.run(api) }
         .onChange(of:enabled) { _,on in LifeCycle.planStats(); if on { store.run(api) } else { store.stop() } }
         .onAppear { if enabled && connected { store.run(api) } }

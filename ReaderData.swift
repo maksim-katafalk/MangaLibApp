@@ -10,7 +10,7 @@ struct Edition: Equatable,Identifiable, Codable {
     let volume: String
     let num: String
     let branch: Int?
-    let team: String
+    var team: String
     var caption:String? = nil
     var published:String? = nil
     var inferred:Bool? = nil
@@ -18,11 +18,22 @@ struct Edition: Equatable,Identifiable, Codable {
         guard let caption, !caption.isEmpty else { return title }
         return title + " — " + caption
     }
+    var anonymous:Bool { team.hasPrefix("Перевод #") || team.isEmpty }
+    var translatorID:String {
+        if !anonymous { return "team."+team.lowercased() }
+        if let branch,branch > 0 { return "branch.\(branch)" }
+        return "anonymous"
+    }
+    var displayTeam:String {
+        if !anonymous { return team }
+        if let branch,branch > 0 { return "Ветка №\(branch)" }
+        return "Без команды"
+    }
     var subtitle:String {
-        guard let published else { return team }
+        guard let published else { return displayTeam }
         let pieces = published.prefix(10).split(separator:"-")
-        if pieces.count != 3 { return team }
-        return pieces.reversed().joined(separator:".") + " · " + team
+        if pieces.count != 3 { return displayTeam }
+        return pieces.reversed().joined(separator:".") + " · " + displayTeam
     }
     var title: String { "Том \(volume) · Глава \(num)" }
     var query: [String:String] {
@@ -63,6 +74,16 @@ struct Edition: Equatable,Identifiable, Codable {
                     team:team.isEmpty ? "Перевод #\(id)" : team,caption:name,published:published,inferred:order == nil))
             }
         }
+        // A team may be omitted on some rows of an otherwise named branch.
+        var names = [Int:Set<String>]()
+        for entry in list where !entry.anonymous {
+            if let branch = entry.branch,branch > 0 { names[branch,default:[]].insert(entry.team) }
+        }
+        for i in list.indices where list[i].anonymous {
+            if let branch = list[i].branch,let labels = names[branch],labels.count == 1,let name = labels.first {
+                list[i].team = name
+            }
+        }
         return list.sorted{$0.order < $1.order}
     }
     static func preferred(_ list:[Edition], matching match:Edition? = nil) -> [Edition] {
@@ -77,6 +98,36 @@ struct Edition: Equatable,Identifiable, Codable {
         let next = delta > 0 ? list.first(where:{$0.order > order}) : list.last(where:{$0.order < order})
         guard let next else { return nil }
         return list.first(where:{$0.order == next.order && $0.branch == branch && (branch != nil || $0.team == team)}) ?? next
+    }
+}
+
+struct TranslationGroup:Identifiable {
+    let id:String
+    let label:String
+    let count:Int
+    let latest:Int
+    static func groups(_ entries:[Edition]) -> [Self] {
+        let map = Dictionary(grouping:entries,by:\.translatorID)
+        return map.compactMap { key,rows -> Self? in
+            guard let last = rows.last else { return nil }
+            let name = rows.last(where:{!$0.anonymous})?.team ?? last.displayTeam
+            return Self(id:key,label:name,count:Set(rows.map(\.order)).count,latest:last.order)
+        }.sorted {
+            if $0.count != $1.count { return $0.count > $1.count }
+            if $0.latest != $1.latest { return $0.latest > $1.latest }
+            return $0.id < $1.id
+        }
+    }
+    static func selection(_ entries:[Edition],groups:[Self],chosen:Set<String>,resume:[Int]) -> Set<String> {
+        let ids = Set(groups.map(\.id))
+        if chosen.contains("*") { return ids }
+        let matches = ids.intersection(chosen)
+        if !matches.isEmpty { return matches }
+        for item in resume {
+            if let row = entries.first(where:{$0.id == item}) { return [row.translatorID] }
+        }
+        guard let first = groups.first else { return [] }
+        return [first.id]
     }
 }
 
@@ -144,6 +195,18 @@ enum ReaderEdges {
         let v = Edition.parse([["number":"7.5","volume":"1","item_number":9,"branches":[["id":123,"branch_id":5],["id":124,"branch_id":6]]],
                                ["number":"9","volume":"1","item_number":11,"branches":[["id":125,"branch_id":6],["id":126,"branch_id":5]]],
                                ["number":"10","volume":"1","item_number":12,"branches":[["id":127]]]])
+        let named = Edition.parse([["number":"1","branches":[["id":17,"branch_id":5,"teams":[["name":"Team"]]]]],["number":"2","branches":[["id":18,"branch_id":5]]]])
+        precondition(named.count == 2 && named[1].team == "Team" && TranslationGroup.groups(named).count == 1)
+        let groups = TranslationGroup.groups(v)
+        precondition(groups.count == 3 && groups[0].count == 2)
+        precondition(TranslationGroup.selection(v,groups:groups,chosen:[],resume:[]) == [groups[0].id])
+        precondition(TranslationGroup.selection(v,groups:groups,chosen:["old"],resume:[124]) == ["branch.6"])
+        precondition(TranslationGroup.selection(v,groups:groups,chosen:["branch.5","branch.6"],resume:[127]).count == 2)
+        precondition(TranslationGroup.selection(v,groups:groups,chosen:["*"],resume:[]).count == 3)
+        precondition(PageRules.previous(atStart:true,dx:10,dy:85))
+        precondition(!PageRules.previous(atStart:false,dx:10,dy:85))
+        precondition(!PageRules.previous(atStart:true,dx:75,dy:85))
+        precondition(!PageRules.previous(atStart:true,dx:10,dy:45))
         precondition(v.count == 5 && v[0].query["number"] == "7.5")
         precondition(v[0].neighbor(1,in:v)?.id == 126 && v[2].neighbor(-1,in:v)?.id == 124)
         precondition(v[4].query["branch_id"] == nil && v[4].neighbor(1,in:v) == nil)
@@ -221,6 +284,9 @@ enum PageRules {
         return (invite && (roles >= 2 || (roles >= 1 && (link || social)))) ||
             (link && (call || roles > 0 || invite || social && any(["vkcom","tinycc"]))) ||
             (call && (social || roles > 0)) || (formatted && roles >= 3)
+    }
+    static func previous(atStart:Bool,dx:Double,dy:Double) -> Bool {
+        atStart && dy >= 72 && dy > abs(dx)*1.5
     }
     static func next(mode:Int,x:Double,y:Double,endX:Double,endY:Double) -> Bool {
         switch mode {

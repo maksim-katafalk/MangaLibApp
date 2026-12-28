@@ -150,7 +150,7 @@ struct ServerPanel:View {
                     }
                 }
             }
-        }.navigationTitle("Серверы MangaLib").navigationBarTitleDisplayMode(.inline)
+        }.oledSurface().navigationTitle("Серверы MangaLib").navigationBarTitleDisplayMode(.inline)
         .onAppear { update() }
         .onChange(of:"\(api.network.revision).\(api.owner).\(privacy)") { _,_ in
             measuring = false; results.removeAll(); key += 1; update()
@@ -215,7 +215,7 @@ struct OfflineInspector:View {
             if busy { ProgressView("Проверка…") }
             else if !status.isEmpty { Text(status).font(.footnote) }
         }.disabled(busy || privacy)
-        .navigationTitle("Офлайн-данные").navigationBarTitleDisplayMode(.inline)
+        .oledSurface().navigationTitle("Офлайн-данные").navigationBarTitleDisplayMode(.inline)
         .onChange(of:"\(api.owner).\(privacy).\(api.network.revision)") { _,_ in
             status = ""; stats = (0,0,0); busy = false; operation = 0; revision += 1
         }

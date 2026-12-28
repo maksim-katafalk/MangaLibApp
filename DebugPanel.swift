@@ -47,9 +47,13 @@ private struct DebugPanel:View {
     @Environment(\.scenePhase) private var phase
     @AppStorage("privateReading") private var privacy = false
     @AppStorage("hideIsland") private var hidden = false
+    @AppStorage("debug.oled") private var oled = false
+    @AppStorage("debug.keyboard") private var darkKeyboard = false
+    @AppStorage("debug.readerTiming") private var readerTiming = false
     @State private var delay = 30
     @State private var due:Date?
     @State private var busy = false
+    @State private var keyboardTest = ""
     @State private var issue:String?
     @State private var denied = false
     @ObservedObject private var controller = IslandController.shared
@@ -75,6 +79,17 @@ private struct DebugPanel:View {
     }
     var body:some View {
         Form {
+            Section {
+                Toggle("OLED-интерфейс",isOn:$oled)
+                Toggle("Тёмная клавиатура",isOn:Binding(get:{oled || darkKeyboard},set:{darkKeyboard = $0})).disabled(oled)
+                TextField("Проверить клавиатуру",text:$keyboardTest)
+                    .autocorrectionDisabled().textInputAutocapitalization(.never)
+            } header: { Text("Оформление") } footer: {
+                Text("OLED включает чёрный фон поверх выбранной темы. Клавиатуру рисует iOS. Тёмный вид применяется в полях приложения при следующем вводе.")
+            }
+            Section {
+                Toggle("Время открытия главы",isOn:$readerTiming)
+            } footer: { Text("Показывает время до первой видимой страницы и источник данных в читалке. Замеры не сохраняются.") }
             Section {
                 Picker("Задержка",selection:$delay) {
                     ForEach(ChapterTest.intervals,id:\.self) { value in Text("\(value) с").tag(value) }
@@ -108,7 +123,7 @@ private struct DebugPanel:View {
                 Button("Настройки iOS",systemImage:"gear") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) }
             }
         }
-        .navigationTitle("Отладка").navigationBarTitleDisplayMode(.inline)
+        .oledSurface().navigationTitle("Отладка").navigationBarTitleDisplayMode(.inline)
         .task(id:phase) { if phase == .active { controller.inspect(); await check() } }
         .alert("Уведомления выключены в iOS",isPresented:$denied) {
             Button("Настройки") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) }

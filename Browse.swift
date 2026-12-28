@@ -27,12 +27,14 @@ enum Accent {
     @StateObject private var service = Service.main
     @AppStorage("accent") private var accent = Accent.standard
     @AppStorage("theme") private var theme = 2
+    @AppStorage("debug.oled") private var oled = false
     private var scheme:ColorScheme? {
+        if oled { return .dark }
         switch theme { case 1:return .light; case 2:return .dark; default:return nil }
     }
     var body:some Scene {
         WindowGroup {
-            Home().environmentObject(service).preferredColorScheme(scheme).tint(Accent.color(accent))
+            Home().environmentObject(service).preferredColorScheme(scheme).tint(Accent.color(accent)).modifier(KeyboardStyle())
         }
     }
 }
@@ -90,7 +92,7 @@ struct Home:View {
     }
     private var tabs:some View {
         TabView(selection:$selection) {
-            Tab("Главная",systemImage:"house",value:0) { NavigationStack { Discover() } }
+            Tab("Лента",systemImage:"rectangle.stack.fill",value:0) { NavigationStack { Discover() } }
             Tab("Библиотека",systemImage:"books.vertical",value:1) { NavigationStack { LibraryView() }.id(stackID[1]) }
             Tab("История",systemImage:"clock",value:2) { NavigationStack { HistoryView() }.id(stackID[2]) }
             Tab("Настройки",systemImage:"gearshape",value:3) { NavigationStack { SettingsView() } }
@@ -126,7 +128,7 @@ struct Home:View {
             if state == .active {
                 handleShortcut()
                 api.unlockIfNeeded()
-                if api.online == false || api.connectionError != nil { api.retryConnection() }
+                api.checkOnReturn()
                 refresh()
             }
             if state == .background { Shelf.shared.schedule(); LifeCycle.plan() }
@@ -134,6 +136,7 @@ struct Home:View {
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
             IslandController.shared.foreground()
         }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.willEnterForegroundNotification)) { _ in api.checkOnReturn() }
     }
     private var syncedTabs:some View {
         activeTabs.onChange(of:api.user) { _,_ in DownloadQueue.shared.wake(api) }
@@ -270,6 +273,7 @@ struct Discover:View {
         guard let data = UserDefaults.standard.data(forKey:"home.public.v1") else { return [:] }
         return (try? JSONDecoder().decode([Int:[Book]].self,from:data)) ?? [:]
     }()
+    @State private var completed = Set<Int>()
     @State private var failed = [Int:String]()
     @State private var attempted = -1
     @State private var checking = false
@@ -280,7 +284,6 @@ struct Discover:View {
     }
     private func retryAll() {
         checking = true
-        refreshVisit()
         api.retryConnection()
     }
     private func reloadShelf(_ i:Int,ticket:Int) async {
@@ -289,6 +292,7 @@ struct Discover:View {
             let row = try await api.feed(i)
             guard !Task.isCancelled, api.network.accepts(ticket) else { return }
             guard !row.isEmpty else { throw Problem("Не удалось обновить подборки MangaLib.") }
+            completed.insert(i)
             shelves[i] = row
             failed[i] = nil
             if !incognito, let data = try? JSONEncoder().encode(shelves) {
@@ -302,6 +306,7 @@ struct Discover:View {
         let ticket = api.network.revision
         attempted = ticket
         failed.removeAll()
+        completed.removeAll()
         guard api.network.accepts(ticket) else { checking = false; return }
         checking = true
         async let top:Void = reloadShelf(0,ticket:ticket)
@@ -318,36 +323,42 @@ struct Discover:View {
             if !shelves.isEmpty { Text("Показаны последние доступные подборки.").font(.subheadline).foregroundStyle(.secondary) }
             HStack {
                 Button(action:retryAll) { Label("Повторить",systemImage:"arrow.clockwise") }.buttonStyle(.bordered)
-                if checking { ProgressView().controlSize(.small) }
+                if checking && api.online == true { ProgressView().controlSize(.small) }
                 NavigationLink { OfflineView() } label: { Label("Загрузки",systemImage:"arrow.down.circle") }
             }
         }.frame(maxWidth:.infinity,alignment:.leading).padding()
          .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:18)).padding(.horizontal)
     }
-    @State private var recent:Visit?
+    @StateObject private var news = BulletinStore()
     let headings = ["Топ месяца","Новинки","Свежие главы","Популярное"]
-    func refreshVisit() { recent = incognito ? nil : Visit.list(api.owner).first }
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:25) {
                 if notice != nil { warningCard }
-                else if checking && !shelves.isEmpty { ProgressView("Обновляем подборки…").padding(.horizontal) }
-                if api.user == nil && (!api.hasLogin || notice == nil) {
+
+                if api.user == nil && !api.hasLogin && notice == nil && api.online == true {
                     SignIn(card:true).buttonStyle(.plain).padding(.horizontal)
                 }
                 if incognito { Label("Приватное чтение",systemImage:"eye.slash.fill").foregroundStyle(.secondary).padding(.horizontal) }
-                else if let visit = recent {
-                    VStack(alignment:.leading,spacing:12) {
-                        Text("Продолжить чтение").font(.title2.bold()).foregroundStyle(Accent.color(accent))
-                        Button { selected = visit.book } label: {
-                            BookLine(book:visit.book,detail:"Глава \(visit.edition.num) · стр. \(visit.page)")
-                        }.buttonStyle(.plain).padding(12)
-                        .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:18,style:.continuous))
-                    }.padding(.horizontal)
+                if let featured = shelves[0] ?? shelves[3],!featured.isEmpty {
+                    FeatureRail(books:Array(featured.prefix(5)),selected:$selected)
+                }
+                if let item = news.entries.first {
+                    NavigationLink { BulletinList(store:news) } label: {
+                        HStack(spacing:12) {
+                            Image(systemName:"newspaper").font(.title2).foregroundStyle(Accent.color(accent))
+                            VStack(alignment:.leading,spacing:3) {
+                                Text("Новости сайта").font(.caption.weight(.semibold)).foregroundStyle(Accent.color(accent))
+                                Text(item.title).font(.subheadline.weight(.medium)).lineLimit(2)
+                            }
+                            Spacer(minLength:0)
+                            Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                        }.padding(13).background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:16))
+                    }.buttonStyle(.plain).padding(.horizontal)
                 }
                 ForEach(headings.indices,id:\.self) { i in
                     VStack(spacing:0) {
-                      if shelves[i] != nil || (api.online != false && failed[i] == nil) {
+                      if shelves[i] != nil || (api.online == true && failed[i] == nil && checking) {
                        VStack(alignment:.leading,spacing:12) {
                         Text(headings[i]).font(.title2.bold()).foregroundStyle(Accent.color(accent)).padding(.horizontal).accessibilityAddTraits(.isHeader)
                         if let row = shelves[i] {
@@ -366,15 +377,30 @@ struct Discover:View {
                     }
                 }
             }.padding(.vertical,14)
-        }.background(Color(uiColor:.systemBackground)).navigationTitle("Главная")
+        }.background(Color(uiColor:.systemBackground)).navigationTitle("Лента")
+        .toolbar {
+            if checking && api.online == true && !shelves.isEmpty {
+                ProgressView().controlSize(.small).accessibilityLabel("Обновляем подборки")
+            }
+            NavigationLink { BulletinList(store:news) } label: {
+                Image(systemName:"newspaper").foregroundStyle(Accent.color(accent))
+            }.accessibilityLabel("Новости сайта")
+        }
+        .task(id:api.network.revision) { await news.refresh(api) }
+        .task(id:api.network.revision) {
+            let ticket = api.network.revision
+            do { try await Task.sleep(for:.seconds(7)) } catch { return }
+            guard ticket == api.network.revision,api.online != false,checking || api.online == nil else { return }
+            attempted = ticket
+            checking = false
+            for i in headings.indices where !completed.contains(i) { failed[i] = "MangaLib не ответил вовремя" }
+        }
         .refreshable { retryAll() }
         .task(id:api.network.revision) { await reloadHome() }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
-            if !failed.isEmpty && !checking { retryAll() }
+            if !failed.isEmpty && !checking && api.online == true { retryAll() }
         }
-        .onReceive(NotificationCenter.default.publisher(for:.cloudApplied)) { _ in refreshVisit() }
-        .onAppear { refreshVisit() }.onChange(of:api.owner) { _,_ in selected = nil; refreshVisit() }
-        .onChange(of:incognito) { _,_ in refreshVisit() }
-        .sheet(item:$selected,onDismiss:refreshVisit) { Contents(book:$0) }
+        .onChange(of:api.owner) { _,_ in selected = nil }
+        .sheet(item:$selected) { Contents(book:$0) }
     }
 }

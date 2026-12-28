@@ -162,7 +162,7 @@ struct Diagnostics:View {
                     Button(copied ? "Сводка скопирована" : "Скопировать сводку",systemImage:"doc.on.doc") { copy() }
                 } footer: { Text("Только версия, системные параметры, результаты проверок и счётчики очереди. Без данных аккаунта, названий и ключей доступа.") }
             }
-        }.navigationTitle("Диагностика").navigationBarTitleDisplayMode(.inline)
+        }.oledSurface().navigationTitle("Диагностика").navigationBarTitleDisplayMode(.inline)
         .task(id:phase) { if phase == .active { await refresh() } }
         .task(id:phase == .active && !privacy) {
             guard phase == .active, !privacy else { return }

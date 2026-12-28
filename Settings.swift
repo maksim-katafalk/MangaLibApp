@@ -24,7 +24,7 @@ struct HistoryView:View {
                 ContentUnavailableView(incognito ? "Приватный режим" : "Здесь появятся прочитанные тайтлы",systemImage:incognito ? "eye.slash" : "clock",description:Text(incognito ? "История скрыта, прогресс не сохраняется." : "Откройте главу, чтобы продолжить чтение позже."))
             }
         }
-        .navigationTitle("История")
+        .oledSurface().navigationTitle("История")
         .toolbar { if !items.isEmpty { Button { clear = true } label: { Text("Очистить").foregroundStyle(Accent.color(accent)) } } }
         .alert("Очистить историю и локальные позиции чтения?",isPresented:$clear) {
             Button("Отмена",role:.cancel) {}
@@ -143,7 +143,7 @@ struct OfflineView:View {
                 }.font(.subheadline.bold()).padding().background(.bar)
             }
         }
-        .navigationTitle(slug == nil ? "Загрузки" : (list.first?.book.title ?? "Скачанные главы"))
+        .oledSurface().navigationTitle(slug == nil ? "Загрузки" : (list.first?.book.title ?? "Скачанные главы"))
         .navigationBarTitleDisplayMode(slug == nil ? .large : .inline)
         .toolbar {
             ToolbarItemGroup(placement:.topBarTrailing) {
@@ -192,7 +192,7 @@ struct Watchlist:View {
                 .swipeActions {
                     Button("Не следить",role:.destructive) { following.entries.removeAll{$0.id == entry.id && $0.owner == api.owner} }.tint(.red)
                 }
-        }.navigationTitle("Отслеживаемые")
+        }.oledSurface().navigationTitle("Отслеживаемые")
         .overlay { if items.isEmpty { ContentUnavailableView("Нет подписок",systemImage:"bell",description:Text("Нажмите на колокольчик в карточке тайтла.")) } }
         .refreshable { await following.check(manual:true) }
         .sheet(item:$selected) { Contents(book:$0) }
@@ -245,7 +245,11 @@ struct SettingsView:View {
         Section("Интерфейс") {
             VStack(alignment:.leading,spacing:10) {
                 Label("Тема",systemImage:"circle.lefthalf.filled").foregroundStyle(chosen)
-                AccentSegments(title:"Тема",options:["Авто","Светлая","Тёмная"],selection:$theme)
+                Picker("Тема",selection:$theme) {
+                    Text("Авто").tag(0)
+                    Text("Светлая").tag(1)
+                    Text("Тёмная").tag(2)
+                }.pickerStyle(.segmented)
             }.padding(.vertical,6)
             VStack(alignment:.leading,spacing:10) {
                 Label("Акцентный цвет",systemImage:"paintpalette").foregroundStyle(chosen)
@@ -340,10 +344,10 @@ struct SettingsView:View {
             Section {
                 NavigationLink { LogView() } label: { Label("Журнал событий",systemImage:"doc.text.magnifyingglass").foregroundStyle(chosen) }
             } footer: { VersionFooter() }
-        }.toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
+        }.toggleStyle(.switch)
 
         .tint(chosen)
-        .navigationTitle("Настройки").task { cache = await PageBytes.shared.size() }
+        .oledSurface().navigationTitle("Настройки").task { cache = await PageBytes.shared.size() }
         .alert("Выйти из аккаунта?",isPresented:$confirmLogout) {
             Button("Отмена",role:.cancel) {}
             Button("Выйти",role:.destructive) { api.logout() }
@@ -416,8 +420,8 @@ private struct DownloadSettings:View {
                 }
             }
         }
-        .navigationTitle("Настройки загрузок").navigationBarTitleDisplayMode(.inline)
-        .toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
+        .oledSurface().navigationTitle("Настройки загрузок").navigationBarTitleDisplayMode(.inline)
+        .toggleStyle(.switch)
         .task(id:entries.map(\.id)) { await size(entries) }
         .onChange(of:[wifi,serial,foreground]) { _,_ in shelf.policyChanged() }
         .alert("Удалять прочитанные главы?",isPresented:$confirm) {

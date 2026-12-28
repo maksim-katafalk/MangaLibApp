@@ -66,7 +66,7 @@ actor CoverCache {
         let file = root.appendingPathComponent(key)
         guard !fs.fileExists(atPath:file.path) else { return }
         let options:[CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
-            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:480]
+            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:url.path.contains("/background/") ? 1100 : 480]
         let out = NSMutableData()
         guard let thumb = CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary),
               let dest = CGImageDestinationCreateWithData(out,"public.jpeg" as CFString,1,nil) else { return }

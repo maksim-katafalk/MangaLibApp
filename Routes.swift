@@ -18,7 +18,7 @@ enum Pool:String,CaseIterable {
         if Pool.covers.hosts.contains(host), p.hasPrefix("/uploads/cover/") { return .covers }
         if Pool.pages.hosts.contains(host), p.hasPrefix("/manga/") { return .pages }
         guard Pool.api.hosts.contains(host) else { return nil }
-        if ["/api/media/top-views","/api/latest-updates","/api/manga","/api/constants"].contains(p) { return .api }
+        if ["/api/media/top-views","/api/latest-updates","/api/manga","/api/news","/api/constants"].contains(p) { return .api }
         let parts = p.components(separatedBy:"/")
         guard (4...5).contains(parts.count), parts[1] == "api", parts[2] == "manga",
               !parts[3].isEmpty, parts.count == 4 || ["chapters","chapter"].contains(parts[4]) else { return nil }

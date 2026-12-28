@@ -320,7 +320,7 @@ private struct FilterSheet:View {
                     choices(genres.filter{find.isEmpty || $0.1.localizedCaseInsensitiveContains(find)},$draft.genres)
                 }
             }
-            .navigationTitle("Фильтры").navigationBarTitleDisplayMode(.inline)
+            .oledSurface().navigationTitle("Фильтры").navigationBarTitleDisplayMode(.inline)
             .searchable(text:$find,prompt:"Найти жанр")
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("Отмена") { dismiss() } }

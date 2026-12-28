@@ -142,7 +142,7 @@ struct IconPicker:View {
                 }.disabled(changing || restriction != nil).accessibilityAddTraits(active == entry.name ? .isSelected : [])
             }
             } footer: { if let restriction { Text(restriction) } }
-        }.navigationTitle("Иконка приложения").navigationBarTitleDisplayMode(.inline)
+        }.oledSurface().navigationTitle("Иконка приложения").navigationBarTitleDisplayMode(.inline)
         .onChange(of:phase) { _,state in if state == .active && !changing { active = ChosenIcon.name } }
         .alert("Не удалось сменить иконку",isPresented:$error) { Button("Закрыть") {} } message: { Text("Проверьте, сохранил ли установщик дополнительные иконки при подписи.") }
     }

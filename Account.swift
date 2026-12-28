@@ -283,6 +283,17 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
     private var monitorID = 0
     private var wasWiFi = false
 
+    private var checkedAt = Date.distantPast
+    func checkOnReturn() {
+        guard Date().timeIntervalSince(checkedAt) > 0.6 else { return }
+        checkedAt = Date()
+        if let path = monitor?.currentPath, path.status == .unsatisfied {
+            pathChanged(false,wifi:false,force:false)
+        }
+        // The last NWPath event may have arrived while the process was suspended.
+        // Recreate the observer, including when its last known state was online.
+        watchNetwork(restart:true,forceRefresh:online != true || connectionError != nil)
+    }
     private var forceNextPath = false
     func unlockIfNeeded() {
         guard session == nil, UIApplication.shared.isProtectedDataAvailable,
@@ -290,14 +301,14 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         session = Session.restore()
         if session != nil { objectWillChange.send(); requestProfile() }
     }
-    func watchNetwork(restart:Bool = false) {
+    func watchNetwork(restart:Bool = false,forceRefresh:Bool = false) {
         guard monitor == nil || restart else { return }
         monitor?.cancel()
         monitorID += 1
         let token = monitorID
         let pathMonitor = NWPathMonitor()
         monitor = pathMonitor
-        forceNextPath = restart
+        forceNextPath = forceRefresh
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let available = path.status == .satisfied
             let wifi = available && path.usesInterfaceType(.wifi)
@@ -350,7 +361,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
     }
     func retryConnection() {
         // Re-sample even an unchanged path (e.g. router reconnect or captive network).
-        watchNetwork(restart:true)
+        watchNetwork(restart:true,forceRefresh:true)
     }
     func explain(_ error:Error) -> String {
         ConnectionNotice.network(error,online:online) ?? error.localizedDescription
@@ -378,7 +389,12 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
     var hasLogin:Bool { session != nil }
     private var page = 0
     private var session = Session.restore()
-    private let http = URLSession(configuration:.ephemeral, delegate: RedirectGuard(), delegateQueue:nil)
+    private let http:URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForResource = 26
+        return URLSession(configuration:config,delegate:RedirectGuard(),delegateQueue:nil)
+    }()
     func perform(_ job: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         busy = true
@@ -444,6 +460,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
             r.setValue("application/json",forHTTPHeaderField:"Content-Type")
         }
         try Task.checkCancellation()
+        if online == false && body == nil { throw URLError(.notConnectedToInternet) }
         if path == "/bookmarks", body != nil, Privacy.isOn { throw Problem("Включён приватный режим.") }
         let area:LogArea = path.hasPrefix("/auth/") ? .account : path.hasPrefix("/bookmarks") ? .sync : .network
         let bytes:Data, response:URLResponse

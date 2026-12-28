@@ -118,8 +118,8 @@ struct LibraryView:View {
                     if filter != 3 { Toggle("Только закреплённые",isOn:$onlyPinned) }
                 } footer: { Text("Условия применяются вместе в выбранной папке. Удерживайте обложку в библиотеке, чтобы закрепить тайтл сверху.") }
                 Button("Сбросить фильтры") { reset() }.disabled(!filtered)
-            }.toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
-            .navigationTitle("Фильтры").navigationBarTitleDisplayMode(.inline)
+            }.toggleStyle(.switch)
+            .oledSurface().navigationTitle("Фильтры").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Готово") { filtering = false } } }
         }.presentationDetents([.medium,.large])
     }
@@ -263,8 +263,10 @@ struct LibraryView:View {
         }.font(.subheadline.bold()).padding().background(.bar)
     }
     @ViewBuilder private func controls(_ total:Int) -> some View {
-        AccentSegments(title:"Раздел",options:["Все","Скачанные"],
-            selection:Binding(get:{downloaded ? 1 : 0},set:{downloaded = $0 == 1})).disabled(editing)
+        Picker("Раздел",selection:$downloaded) {
+            Text("Все").tag(false)
+            Text("Скачанные").tag(true)
+        }.pickerStyle(.segmented).disabled(editing)
         HStack {
             if !downloaded && api.user != nil {
                 Menu {
@@ -326,7 +328,7 @@ struct LibraryView:View {
                     Button("Загрузить ещё") { api.perform { try await api.load(api.folder,append:true) } }.frame(maxWidth:.infinity)
                 }
             }.padding(.horizontal,16).padding(.vertical,10)
-        }.background(Color(uiColor:.systemBackground)).navigationTitle("Библиотека")
+        }.background(Color(uiColor:.systemBackground)).oledSurface().navigationTitle("Библиотека")
         .toolbar {
             ToolbarItemGroup(placement:.topBarTrailing) {
                 if editing { Button("Готово") { finish() } }
@@ -385,7 +387,7 @@ private struct UpdatesView:View {
                         Button("Просмотрено",systemImage:"checkmark") { following.acknowledge(api.owner,[entry.id]) }.tint(Accent.color(accent)).disabled(privacy)
                     }
                 }
-            }.navigationTitle("Обновления").toolbar { Button("Готово") { dismiss() } }
+            }.oledSurface().navigationTitle("Обновления").toolbar { Button("Готово") { dismiss() } }
             .task { await following.check(manual:true) }
             .refreshable { await following.check(manual:true) }
             .sheet(item:$selected) { Contents(book:$0) }

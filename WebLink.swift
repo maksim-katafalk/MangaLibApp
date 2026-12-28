@@ -1,7 +1,7 @@
 import SwiftUI
 import SafariServices
 
-private struct InAppSafari:UIViewControllerRepresentable {
+struct InAppSafari:UIViewControllerRepresentable {
     let url:URL
     @Environment(\.dismiss) private var dismiss
     @AppStorage("accent") private var accent = Accent.standard

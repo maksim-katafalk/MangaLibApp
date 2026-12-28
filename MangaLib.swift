@@ -5,12 +5,20 @@ struct Book: Equatable,Identifiable, Codable {
     let title: String
     let cover: URL?
     var page: Int?
+    var state:String?
+    var kind:String?
+    var score:String?
+    var year:String?
     init?(_ row: Object) {
         guard let m = row["media"] as? Object, let slug = m["slug_url"] as? String,
               !slug.isEmpty, !slug.contains("/"), !slug.contains("?"), !slug.contains("#") else { return nil }
         id = slug
         title = m["rus_name"] as? String ?? m["name"] as? String ?? slug
         page = number(row["progress"])
+        state = (m["status"] as? Object)?["label"] as? String
+        kind = (m["type"] as? Object)?["label"] as? String
+        year = m["releaseDateString"] as? String
+        if let value = (m["rating"] as? Object)?["averageFormated"] as? String,(Double(value) ?? 0) > 0 { score = value }
         let covers = m["cover"] as? Object
         let url = covers?["default"] as? String ?? covers?["thumbnail"] as? String ?? ""
         cover = url.hasPrefix("https://") ? URL(string:url) : nil
@@ -145,7 +153,7 @@ struct Editor: View {
                 }
                 Button("Обновить") { fetch() }
             }
-            .disabled(api.busy).navigationTitle("Закладка").navigationBarTitleDisplayMode(.inline)
+            .disabled(api.busy).oledSurface().navigationTitle("Закладка").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Готово") { dismiss() }.disabled(api.busy) }
         }.interactiveDismissDisabled(api.busy).onAppear { fetch() }.onDisappear { api.issue = nil }
     }

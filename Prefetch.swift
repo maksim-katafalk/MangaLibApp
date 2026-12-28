@@ -4,6 +4,13 @@ import CryptoKit
 
 actor PageBytes {
     static let shared = PageBytes()
+    private var credits = [URL:Bool]()
+    private func cachedCredit(_ url:URL) -> Bool? { Privacy.isOn ? nil : credits[url] }
+    private func storeCredit(_ result:Bool,_ url:URL,epoch:Int) {
+        guard !Privacy.isOn,epoch == generation else { return }
+        if credits.count >= 48 { credits.removeAll(keepingCapacity:true) }
+        credits[url] = result
+    }
     private let ram = NSCache<NSURL,NSData>()
     private struct Fetch:Hashable { let url:URL; let wifi:Bool; let revision:Int }
     private var pending:[Fetch:(id:UUID,task:Task<Data,Error>)] = [:]
@@ -46,11 +53,13 @@ actor PageBytes {
     func clear() {
         generation += 1
         ram.removeAllObjects()
+        credits.removeAll()
         for file in files() { try? fs.removeItem(at:file.0) }
     }
     func releaseMemory() {
         generation += 1
         ram.removeAllObjects()
+        credits.removeAll()
         Artwork.http.configuration.urlCache?.removeAllCachedResponses()
     }
     func get(_ url:URL,wifiOnly:Bool = false) async throws -> Data {
@@ -103,9 +112,14 @@ actor PageBytes {
             }
         }
     }
-    nonisolated static func credit(_ leaf:Leaf) async -> Bool {
-        guard !Task.isCancelled, let data = try? await shared.get(leaf.url), !Task.isCancelled else { return false }
-        return CreditOCR.check(data)
+    nonisolated static func credit(_ leaf:Leaf,wifiOnly:Bool = false) async -> Bool {
+        if let result = await shared.cachedCredit(leaf.url) { return result }
+        let epoch = await shared.generation
+        let retain = !Privacy.isOn
+        guard !Task.isCancelled, let data = try? await shared.get(leaf.url,wifiOnly:wifiOnly), !Task.isCancelled else { return false }
+        let result = CreditOCR.check(data)
+        if retain && !Task.isCancelled { await shared.storeCredit(result,leaf.url,epoch:epoch) }
+        return result
     }
 }
 
@@ -131,8 +145,18 @@ actor PageBytes {
         let request = Task(priority:.utility) { try await api.pages(book,choice,wifiOnly:wifi) }
         task = request
         guard let pages = try? await request.value, !Task.isCancelled else { return }
-        // One lane leaves the three other connections for the current chapter.
-        for leaf in pages {
+        // Prepare the opening spread first. Keep bulk transfers on a single lane.
+        if let first = pages.first, id == choice.id, !Privacy.isOn,owner == api.owner,
+           !wifi || Shelf.shared.wireless {
+            if pages.count > 1, UserDefaults.standard.bool(forKey:"hideCredits") {
+                async let scan = PageBytes.credit(first,wifiOnly:wifi)
+                _ = try? await PageBytes.shared.get(pages[1].url,wifiOnly:wifi)
+                _ = await scan
+            } else {
+                _ = try? await PageBytes.shared.get(first.url,wifiOnly:wifi)
+            }
+        }
+        for leaf in pages.dropFirst() {
             guard !Task.isCancelled, id == choice.id, owner == api.owner, !Privacy.isOn,
                   !wifi || Shelf.shared.wireless else { break }
             _ = try? await PageBytes.shared.get(leaf.url,wifiOnly:wifi)

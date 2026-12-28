@@ -60,6 +60,6 @@ struct StatisticsView:View {
                 Button("Обновить") { Task { await refresh() } }.disabled(busy)
                 WebLink("Полная статистика на сайте",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/statistics")!)
             } footer: { Text("Данные из профиля MangaLib. Сайт может учитывать чтение в приложении и браузере по-разному.") }
-        }.navigationTitle("Статистика").task { await refresh() }
+        }.oledSurface().navigationTitle("Статистика").task { await refresh() }
     }
 }
