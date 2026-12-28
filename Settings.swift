@@ -20,7 +20,7 @@ struct HistoryView:View {
         }
         .overlay {
             if items.isEmpty {
-                ContentUnavailableView(incognito ? "Приватный режим" : "Здесь появятся прочитанные тайтлы",systemImage:incognito ? "eye.slash" : "clock",description:Text(incognito ? "История скрыта, прогресс не сохраняется." : "История хранится только на устройстве."))
+                ContentUnavailableView(incognito ? "Приватный режим" : "Здесь появятся прочитанные тайтлы",systemImage:incognito ? "eye.slash" : "clock",description:Text(incognito ? "История скрыта, прогресс не сохраняется." : "Откройте главу, чтобы продолжить чтение позже."))
             }
         }
         .navigationTitle("История")
@@ -29,6 +29,7 @@ struct HistoryView:View {
             Button("Отмена",role:.cancel) {}
             Button("Удалить",role:.destructive) { OfflineSync.shared.forget(api.owner); Visit.erase(api.owner); refresh() }
         }
+        .onReceive(NotificationCenter.default.publisher(for:.cloudApplied)) { _ in refresh() }
         .onAppear { refresh() }.onChange(of:api.user) { _,_ in refresh() }.onChange(of:incognito) { _,_ in refresh() }
         .sheet(item:$selected,onDismiss:refresh) { Contents(book:$0) }
     }
@@ -285,6 +286,11 @@ struct SettingsView:View {
     var body:some View {
         Form {
             account
+            Section {
+                NavigationLink { SyncPanel(owner:api.owner).id(api.owner) } label: {
+                    Label("Синхронизация",systemImage:"arrow.triangle.2.circlepath.icloud")
+                }
+            }
             interface
             reading
             Section {
@@ -384,7 +390,7 @@ private struct DownloadSettings:View {
                 VStack(alignment:.leading,spacing:9) {
                     Text("Ограничение Wi-Fi действует на скачивание и предзагрузку следующей главы. Открытая глава загружается по любой сети.")
                     Text("Сжатие применяется к новым страницам и может снизить качество. Размеры изображения сохраняются.")
-                    Text("Параллельно скачиваются до двух глав. Время фоновой загрузки определяет iOS.")
+                    Text("В фоне страницы нескольких глав заранее передаются iOS. Без параллельной загрузки используется одно соединение с сервером. Время передачи определяет iOS.")
                 }
             }
         }

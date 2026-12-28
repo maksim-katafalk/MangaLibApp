@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct Book: Identifiable, Codable {
+struct Book: Equatable,Identifiable, Codable {
     let id: String
     let title: String
     let cover: URL?

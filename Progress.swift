@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct Visit:Codable, Identifiable {
+struct Visit:Equatable,Codable, Identifiable {
     var id:String { book.id }
     let book:Book
     let edition:Edition

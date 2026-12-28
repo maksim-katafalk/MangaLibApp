@@ -55,7 +55,7 @@ final class LifeCycle:NSObject,UIApplicationDelegate,UNUserNotificationCenterDel
     }
 }
 
-struct Followed:Codable,Identifiable {
+struct Followed:Equatable,Codable,Identifiable {
     var id:String { book.id }
     let book:Book
     let owner:Int
@@ -155,7 +155,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
         q.maxConcurrentOperationCount = 1
         return q
     }()
-    private func make(_ id:String?,wifi:Bool) -> URLSession {
+    private func make(_ id:String?,wifi:Bool,serial:Bool = false) -> URLSession {
         let config:URLSessionConfiguration
         if let id {
             config = .background(withIdentifier:id)
@@ -163,15 +163,17 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
             config.isDiscretionary = false
         } else { config = .ephemeral }
         config.allowsCellularAccess = !wifi
-        config.httpMaximumConnectionsPerHost = 4
+        config.httpMaximumConnectionsPerHost = serial ? 1 : 4
         config.httpShouldSetCookies = false
         config.urlCache = nil
         return URLSession(configuration:config,delegate:self,delegateQueue:queue)
     }
-    lazy var backgrounds = [make(Self.identifier,wifi:false),make(Self.identifier+".wifi",wifi:true)]
+    lazy var backgrounds = [make(Self.identifier,wifi:false),make(Self.identifier+".wifi",wifi:true),
+        make(Self.identifier+".serial",wifi:false,serial:true),make(Self.identifier+".serial.wifi",wifi:true,serial:true)]
     lazy var foregrounds = [make(nil,wifi:false),make(nil,wifi:true)]
     @MainActor var selected:URLSession {
-        (DownloadPolicy.background ? backgrounds : foregrounds)[DownloadPolicy.wifiOnly ? 1 : 0]
+        let index = DownloadPolicy.wifiOnly ? 1 : 0
+        return DownloadPolicy.background ? backgrounds[index + (DownloadPolicy.parallel ? 0 : 2)] : foregrounds[index]
     }
     static func decode(_ task:URLSessionTask) -> (UUID,Int)? {
         let split = (task.taskDescription ?? "").components(separatedBy:":")
@@ -304,10 +306,10 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
         let allowed = permitted
         for task in running.values {
             if allowed && task.state == .suspended { task.resume() }
-            if !allowed && task.state == .running { task.suspend() }
+            if !allowed && (!DownloadPolicy.background || Privacy.isOn) && task.state == .running { task.suspend() }
         }
         guard allowed else { return }
-        let parallel = DownloadPolicy.parallel
+        let parallel = DownloadPolicy.parallel || DownloadPolicy.background
         for chapter in items.reversed() where !chapter.complete {
             for j in chapter.leaves.indices where !chapter.done.contains(j) && !chapter.failures.contains(j) {
                 if !parallel && !running.isEmpty { return }
@@ -333,7 +335,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
         let tag = "\(key.uuidString):\(index)"
         if restored && running[tag] !== task { return }
         running.removeValue(forKey:tag)
-        defer { if !DownloadPolicy.parallel { schedule() } }
+        defer { if !DownloadPolicy.parallel && !DownloadPolicy.background { schedule() } }
         guard let i = items.firstIndex(where:{$0.id == key}),items[i].leaves.indices.contains(index), !items[i].done.contains(index) else { return }
         if success {
             items[i].done.insert(index)

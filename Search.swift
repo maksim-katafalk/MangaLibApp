@@ -245,7 +245,7 @@ struct CatalogSearch:View {
             nextPage = answer.hasMore ? 2 : nil
         } catch {
             guard !Task.isCancelled, key == request else { return }
-            errorText = error.localizedDescription
+            errorText = api.explain(error)
         }
         loadedQuery = key
         loading = false

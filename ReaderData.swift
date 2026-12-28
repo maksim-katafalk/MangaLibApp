@@ -4,7 +4,7 @@ func number(_ value: Any?) -> Int? {
     return (value as? String).flatMap(Int.init)
 }
 
-struct Edition: Identifiable, Codable {
+struct Edition: Equatable,Identifiable, Codable {
     let id: Int
     let order: Int
     let volume: String
@@ -111,7 +111,7 @@ struct Leaf: Codable {
     }
 }
 
-struct Spot: Codable {
+struct Spot: Equatable,Codable {
     let item:Int
     let page:Int
     let leaf:Int?

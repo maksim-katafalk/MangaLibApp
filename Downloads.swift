@@ -24,6 +24,13 @@ struct DownloadBatch:Codable,Identifiable {
     private let file = SavedChapter.root.appendingPathComponent("queue.json")
     @Published private(set) var batches:[DownloadBatch] = []
     private var running = false
+    private var lease:UIBackgroundTaskIdentifier = .invalid
+    private var expired = false
+    private func endLease() {
+        let id = lease
+        lease = .invalid
+        if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
+    }
     private weak var service:Service?
     init() {
         if let data = try? Data(contentsOf:file) {
@@ -133,29 +140,44 @@ struct DownloadBatch:Codable,Identifiable {
         storage.schedule()
         refreshProgress()
         guard storage.restored, storage.permitted, !running,!Privacy.isOn,let service,!batches.isEmpty else { return }
+        guard batches.contains(where:{$0.owner == service.owner && !$0.pending.isEmpty}) else { return }
         running = true
+        expired = false
+        if DownloadPolicy.background {
+            lease = UIApplication.shared.beginBackgroundTask(withName:"Prepare offline chapters") { [weak self] in
+                self?.expired = true
+                self?.endLease()
+            }
+        }
         Task {
-            defer { running = false }
-            while storage.permitted {
+            var staged = 0
+            defer {
+                if staged > 0 { EventLog.shared.write(.download,"Передано в очередь iOS, глав",code:staged) }
+                running = false
+                endLease()
+            }
+            while storage.permitted && !expired {
                 let owner = service.owner
                 guard !service.hasLogin || service.user != nil,
                       let job = batches.first(where:{$0.owner == owner && !$0.pending.isEmpty}),
                       let e = job.pending.first else { return }
                 let shelf = Shelf.shared
                 let busy = shelf.items.filter{$0.owner == owner && $0.done.count + $0.failures.count < $0.leaves.count}
-                if busy.count >= (DownloadPolicy.parallel ? 2 : 1) { return }
+                let remaining = busy.reduce(0) { $0 + $1.leaves.count - $1.done.count - $1.failures.count }
+                if !DownloadPolicy.canStage(chapters:busy.count,remaining:remaining) { return }
                 var failure:String?
                 if shelf.entry(owner,e) == nil {
                     do {
                         let pages = try await service.pages(job.book,e,wifiOnly:DownloadPolicy.wifiOnly)
-                        guard storage.permitted, owner == service.owner else { return }
+                        guard !expired, storage.permitted, owner == service.owner else { return }
                         guard batches.contains(where:{$0.id == job.id}) else { continue }
                         try shelf.add(owner,job.book,e,pages,mark:job.baseline)
+                        staged += 1
                     } catch {
                         guard owner == service.owner,!Privacy.isOn else { return }
                         EventLog.shared.write(.download,"Не удалось подготовить главу",error:error)
                         if error is URLError, let i = batches.firstIndex(where:{$0.id == job.id}) {
-                            batches[i].message = "Нет связи. Очередь сохранена."
+                            batches[i].message = service.explain(error) + " Очередь сохранена."
                             persist()
                             return
                         }
@@ -174,7 +196,7 @@ struct DownloadBatch:Codable,Identifiable {
                 persist()
                 refreshProgress()
                 if failure != nil { try? await Task.sleep(for:.milliseconds(750)) }
-                else { try? await Task.sleep(for:.milliseconds(200)) }
+                else if !DownloadPolicy.background { try? await Task.sleep(for:.milliseconds(200)) }
             }
         }
     }

@@ -6,6 +6,11 @@ enum DownloadPolicy {
     static var background:Bool { !UserDefaults.standard.bool(forKey:"downloads.foreground") }
     static var compress:Bool { UserDefaults.standard.bool(forKey:"downloads.compress") }
     static var autoDelete:Bool { UserDefaults.standard.bool(forKey:"downloads.deleteRead") }
+    // Queue enough transfers for iOS to keep going while the process sleeps.
+    static func canStage(chapters:Int,remaining:Int) -> Bool {
+        if background { return chapters < 24 && (chapters < 5 || remaining < 512) }
+        return chapters < (parallel ? 2 : 1)
+    }
     static func allowed(wifi:Bool,inBackground:Bool) -> Bool {
         (!wifiOnly || wifi) && (background || !inBackground)
     }
@@ -51,7 +56,19 @@ struct BatchProgress {
         UserDefaults.standard.removeObject(forKey:"downloads.wifi")
         UserDefaults.standard.removeObject(forKey:"downloads.foreground")
         precondition(DownloadPolicy.allowed(wifi:false,inBackground:true))
-        print("Batch checks passed")
+        for serial in [true,false] {
+            UserDefaults.standard.set(serial,forKey:"downloads.serial")
+            for n in 0..<5 { precondition(DownloadPolicy.canStage(chapters:n,remaining:n*160)) }
+            precondition(!DownloadPolicy.canStage(chapters:5,remaining:512))
+            precondition(!DownloadPolicy.canStage(chapters:24,remaining:120))
+        }
+        UserDefaults.standard.set(true,forKey:"downloads.foreground")
+        precondition(DownloadPolicy.canStage(chapters:1,remaining:15))
+        UserDefaults.standard.set(true,forKey:"downloads.serial")
+        precondition(!DownloadPolicy.canStage(chapters:1,remaining:15))
+        UserDefaults.standard.removeObject(forKey:"downloads.serial")
+        UserDefaults.standard.removeObject(forKey:"downloads.foreground")
+        print("Batch checks passed, including 5 chapters in both background modes")
     }
 }
 #endif

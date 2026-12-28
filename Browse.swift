@@ -54,6 +54,7 @@ struct Home:View {
     }
     func refresh() {
         resumePending()
+        SyncStore.shared.run(api)
         LifeCycle.plan()
         guard Date().timeIntervalSince(lastChecked) > 900 else { return }
         lastChecked = Date()
@@ -74,7 +75,7 @@ struct Home:View {
             if api.hasLogin {
                 api.perform {
                     do { try await api.restore() }
-                    catch { api.warning = "Не удалось обновить профиль. Попробуйте ещё раз в настройках." }
+                    catch { api.warning = api.explain(error) }
                 }
             }
             refresh()
@@ -87,9 +88,26 @@ struct Home:View {
                 monitor.start(queue:DispatchQueue(label:"MangaLib.Network"))
             }
             for await (available,wifi) in connectivity {
+                let recovered = api.online == false && available
+                api.online = available
                 Shelf.shared.wireless = available && wifi
+                if recovered { SyncStore.shared.run(api) }
+                if recovered && api.hasLogin && !api.busy {
+                    api.perform {
+                        do { try await api.restore() } catch { api.warning = api.explain(error) }
+                    }
+                }
                 if available { resumePending() } else { Shelf.shared.schedule() }
             }
+        }
+        .task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for:.seconds(180)) } catch { return }
+                if phase == .active { SyncStore.shared.run(api) }
+            }
+        }
+        .onChange(of:selection) { old,_ in
+            if [1,2,3].contains(old) { SyncStore.shared.run(api) }
         }
         .onChange(of:phase) { _,state in
             if state == .active { refresh() }
@@ -99,7 +117,12 @@ struct Home:View {
             IslandController.shared.foreground()
         }
         .onChange(of:api.user) { _,_ in DownloadQueue.shared.wake(api) }
-        .onChange(of:incognito) { _,_ in
+        .onChange(of:api.owner) { _,_ in
+            SyncStore.shared.stop()
+            SyncStore.shared.run(api)
+        }
+        .onChange(of:incognito) { _,on in
+            if on { SyncStore.shared.stop() } else { SyncStore.shared.run(api) }
             DownloadQueue.shared.wake(api)
             LifeCycle.plan()
             Task { await PageBytes.shared.releaseMemory() }
@@ -216,7 +239,51 @@ struct Discover:View {
     @EnvironmentObject var api:Service
     @AppStorage("privateReading") var incognito = false
     @State private var selected:Book?
-    @State private var shelves:[Int:[Book]] = [:]
+    @State private var shelves:[Int:[Book]] = {
+        guard let data = UserDefaults.standard.data(forKey:"home.public.v1") else { return [:] }
+        return (try? JSONDecoder().decode([Int:[Book]].self,from:data)) ?? [:]
+    }()
+    @State private var failed = [Int:String]()
+    private var notice:String? {
+        if api.online == false { return ConnectionNotice.offline }
+        return failed.keys.sorted().first.flatMap { failed[$0] } ?? (api.hasLogin && api.user == nil ? api.warning : nil)
+    }
+    private func retryAll() {
+        revision += 1
+        refreshVisit()
+        if api.hasLogin && !api.busy {
+            api.perform {
+                do { try await api.restore() } catch { api.warning = api.explain(error) }
+            }
+        }
+    }
+    private func reloadShelf(_ i:Int) async {
+        guard api.online != false else { return }
+        do {
+            let row = try await api.feed(i)
+            guard !Task.isCancelled else { return }
+            guard !row.isEmpty else { throw Problem("Не удалось обновить подборки MangaLib.") }
+            shelves[i] = row
+            failed[i] = nil
+            if !incognito, let data = try? JSONEncoder().encode(shelves) {
+                UserDefaults.standard.set(data,forKey:"home.public.v1")
+            }
+        } catch {
+            if !Task.isCancelled { failed[i] = api.explain(error) }
+        }
+    }
+    private var warningCard:some View {
+        VStack(alignment:.leading,spacing:10) {
+            Label(notice ?? "",systemImage:api.online == false ? "wifi.slash" : "exclamationmark.triangle")
+                .font(.headline)
+            if !shelves.isEmpty { Text("Показаны последние доступные подборки.").font(.subheadline).foregroundStyle(.secondary) }
+            HStack {
+                Button("Повторить",action:retryAll).buttonStyle(.bordered)
+                NavigationLink { OfflineView() } label: { Label("Загрузки",systemImage:"arrow.down.circle") }
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading).padding()
+         .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:18)).padding(.horizontal)
+    }
     @State private var recent:Visit?
     @State private var revision = 0
     let headings = ["Топ месяца","Новинки","Свежие главы","Популярное"]
@@ -224,7 +291,8 @@ struct Discover:View {
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:25) {
-                if api.user == nil {
+                if notice != nil { warningCard }
+                if api.user == nil && (!api.hasLogin || notice == nil) {
                     SignIn(card:true).buttonStyle(.plain).padding(.horizontal)
                 }
                 if incognito { Label("Приватное чтение",systemImage:"eye.slash.fill").foregroundStyle(.secondary).padding(.horizontal) }
@@ -238,11 +306,12 @@ struct Discover:View {
                     }.padding(.horizontal)
                 }
                 ForEach(headings.indices,id:\.self) { i in
-                    VStack(alignment:.leading,spacing:12) {
+                    VStack(spacing:0) {
+                      if shelves[i] != nil || (api.online != false && failed[i] == nil) {
+                       VStack(alignment:.leading,spacing:12) {
                         Text(headings[i]).font(.title2.bold()).padding(.horizontal).accessibilityAddTraits(.isHeader)
                         if let row = shelves[i] {
-                            if row.isEmpty { Button("Не удалось загрузить. Повторить") { revision += 1 }.padding(.horizontal) }
-                            else {
+                            if !row.isEmpty {
                                 ScrollView(.horizontal) {
                                     LazyHStack(alignment:.top,spacing:12) {
                                         ForEach(row) { book in
@@ -252,15 +321,18 @@ struct Discover:View {
                                 }.contentMargins(.horizontal,16,for:.scrollContent).scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
                             }
                         } else { ProgressView().frame(maxWidth:.infinity,minHeight:140) }
+                       }
+                      }
                     }
-                    .task(id:revision) {
-                        let result = try? await api.feed(i)
-                        if !Task.isCancelled { shelves[i] = result ?? [] }
-                    }
+                    .task(id:revision) { await reloadShelf(i) }
                 }
             }.padding(.vertical,14)
         }.background(Color(uiColor:.systemBackground)).navigationTitle("Главная")
-        .refreshable { revision += 1; refreshVisit() }
+        .refreshable { retryAll() }
+        .onChange(of:api.online) { old,now in
+            if old == false && now == true { revision += 1 }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:.cloudApplied)) { _ in refreshVisit() }
         .onAppear { refreshVisit() }.onChange(of:api.user) { _,_ in refreshVisit() }
         .onChange(of:incognito) { _,_ in refreshVisit() }
         .sheet(item:$selected,onDismiss:refreshVisit) { Contents(book:$0) }

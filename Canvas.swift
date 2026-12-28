@@ -67,6 +67,11 @@ private final class LeafView:UIView {
             do { result = try await Artwork.image(source,width:width) }
             catch {
                 if !Task.isCancelled { EventLog.shared.write(.reader,"Не удалось показать страницу",error:error) }
+                if !Task.isCancelled {
+                    let message = (error as? URLError)?.code == .notConnectedToInternet ? "Нет сети" :
+                        (source.isFileURL ? "Ошибка файла" : "Страница недоступна")
+                    self?.retry.setTitle(message + " · Повторить",for:.normal)
+                }
                 result = nil
             }
             guard !Task.isCancelled, let self else { return }

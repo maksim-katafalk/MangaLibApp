@@ -1,6 +1,6 @@
 import Foundation
 
-struct ActivityDay:Codable {
+struct ActivityDay:Equatable,Codable {
     var pages = Set<Int>()
     var chapters = Set<Int>()
     var books = Set<String>()
@@ -14,7 +14,7 @@ struct ActivityDay:Codable {
     }
 }
 
-struct ActivityData:Codable {
+struct ActivityData:Equatable,Codable {
     var days = [Int:ActivityDay]()
     static var calendar:Calendar {
         var c = Calendar(identifier:.gregorian)
@@ -72,7 +72,7 @@ struct ActivityData:Codable {
         return counts
     }
 }
-struct ReadingArchive:Codable {
+struct ReadingArchive:Equatable,Codable {
     let schema:Int
     let owner:Int
     let data:ActivityData

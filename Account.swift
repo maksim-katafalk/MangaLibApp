@@ -271,6 +271,10 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
 }
 
 @MainActor final class Service: ObservableObject {
+    @Published var online:Bool?
+    func explain(_ error:Error) -> String {
+        ConnectionNotice.network(error,online:online) ?? error.localizedDescription
+    }
     @Published var user: Int?
     @Published var name = ""
     @Published var busy = false
@@ -295,7 +299,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         Task {
             defer { busy = false }
             do { try await job() }
-            catch { EventLog.shared.write(.account,"Операция профиля не завершена",error:error); issue = error is Problem ? error.localizedDescription : "Ошибка соединения (\((error as NSError).code)). Обновите данные." }
+            catch { EventLog.shared.write(.account,"Операция профиля не завершена",error:error); issue = explain(error) }
         }
     }
     func logout() {
@@ -368,6 +372,10 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
             }
             return try await request(path,query:query,body:body,auth:true,retry:false,fields:fields,extra:extra,wifiOnly:wifiOnly)
         }
+        if let message = ConnectionNotice.http(status) {
+            EventLog.shared.write(area,"Ошибка HTTP",failed:true,code:status)
+            throw Problem(message)
+        }
         let stage: String
         switch path {
         case "/auth/oauth/token": stage = "Получение сессии"
@@ -384,6 +392,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         let response = try await request("/auth/me")
         guard let d = response["data"] as? Object, let id = number(d["id"]) else { throw Problem("Не удалось подтвердить профиль.") }
         UserDefaults.standard.set(id,forKey:"lastAccount")
+        warning = nil
         user = id
         let pictures = d["avatar"] as? Object
         avatar = (pictures?["url"] as? String ?? pictures?["default"] as? String ?? pictures?["thumbnail"] as? String).flatMap { $0.hasPrefix("https://") ? URL(string:$0) : nil }

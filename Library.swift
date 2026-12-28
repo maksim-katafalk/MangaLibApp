@@ -70,7 +70,7 @@ struct LibraryView:View {
     @AppStorage("library.sort") private var sort = 0
     @AppStorage("privateReading") private var privacy = false
     @State private var downloaded = false
-    @State private var filter = 0
+    @AppStorage("library.filter") private var filter = 0
     @State private var editing = false
     @State private var selection = Set<String>()
     @State private var pins = Set<String>()
@@ -120,7 +120,7 @@ struct LibraryView:View {
     private func refresh() async {
         if api.user != nil && !downloaded && !api.busy {
             api.busy = true
-            do { try await api.reload() } catch { api.warning = "Не удалось обновить библиотеку." }
+            do { try await api.reload() } catch { api.warning = api.explain(error) }
             api.busy = false
         }
         if !downloaded { await following.check(manual:true) }
@@ -244,6 +244,7 @@ struct LibraryView:View {
             }
         }
         .safeAreaInset(edge:.bottom) { if editing { actions(books) } }
+        .onReceive(NotificationCenter.default.publisher(for:.cloudApplied)) { _ in localState() }
         .refreshable { await refresh() }.onAppear { localState() }
         .onChange(of:api.owner) { _,_ in finish(); filter = 0; selected = nil; openLocal = nil; localState() }
         .onChange(of:privacy) { _,_ in localState() }

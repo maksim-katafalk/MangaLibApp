@@ -85,7 +85,7 @@ struct Contents:View {
         } catch {
             if Task.isCancelled { return }
             EventLog.shared.write(.reader,"Не удалось получить оглавление",error:error)
-            problem = error.localizedDescription
+            problem = api.explain(error)
         }
         if list.isEmpty {
             let saved = shelf.items.filter{$0.owner == api.owner && $0.book.id == book.id && $0.complete}
@@ -451,7 +451,7 @@ struct Reader:View {
                 let first = PageRules.index(pages,at:position.page)
                 checkingFirst = filter && pages.count > 1 && (first < 3 || first >= pages.count-3)
                 leaves = pages
-            } catch { EventLog.shared.write(.reader,"Не удалось открыть главу",error:error); problem = error.localizedDescription }
+            } catch { EventLog.shared.write(.reader,"Не удалось открыть главу",error:error); problem = api.explain(error) }
         }
     }
     func navigate(_ target:Edition) {
@@ -468,7 +468,7 @@ struct Reader:View {
             do {
                 mark = try await api.create(book,edition:e,page:page,folder:folder)
                 if let lastRead { writer.offer(api,book,$mark,e,lastRead,leaves.count) }
-            } catch { EventLog.shared.write(.sync,"Не удалось добавить закладку",error:error); problem = error.localizedDescription }
+            } catch { EventLog.shared.write(.sync,"Не удалось добавить закладку",error:error); problem = api.explain(error) }
         }
     }
     var body:some View {
@@ -490,7 +490,7 @@ struct Reader:View {
             if bars || leaves.isEmpty { controls }
         }
         .statusBarHidden(!bars)
-        .onAppear { alive = true; if edition == nil { owner = api.owner; open(start.edition,start.spot) } }
+        .onAppear { SyncStore.shared.reading = true; alive = true; if edition == nil { owner = api.owner; open(start.edition,start.spot) } }
         .onReceive(Shelf.shared.$wireless.removeDuplicates()) { canPrefetch = $0 }
         .task(id:"\(startedReading ?? -1).\(incognito).\(noPrefetch).\(phase == .active).\(wifiOnly && !canPrefetch).\(api.owner)",priority:.utility) {
             guard !offline, !incognito, !noPrefetch, phase == .active, !wifiOnly || canPrefetch,
@@ -543,6 +543,8 @@ struct Reader:View {
             ahead.cancel()
             persist()
             removeFinishedCopy()
+            SyncStore.shared.reading = false
+            SyncStore.shared.run(api)
             if incognito { Task { await PageBytes.shared.releaseMemory() } }
         }
         .alert("Сохранить на MangaLib?",isPresented:$confirm) {

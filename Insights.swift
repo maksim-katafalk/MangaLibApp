@@ -20,16 +20,21 @@ import Charts
     }
     static func importFile(_ file:ReadingArchive,owner:Int,origin:String) throws -> ActivityData {
         guard !Privacy.isOn else { throw ReadingArchive.Invalid.invalid }
-        var target = path(owner)
+        let target = path(owner)
         let manager = FileManager.default
         let local = manager.fileExists(atPath:target.path) ? try JSONDecoder().decode(ActivityData.self,from:Data(contentsOf:target)) : ActivityData()
         let merged = try file.merged(into:local,owner:owner,origin:origin)
-        try manager.createDirectory(at:target.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try replace(merged,owner:owner)
+        return merged
+    }
+    static func replace(_ merged:ActivityData,owner:Int) throws {
+        guard !Privacy.isOn else { throw ReadingArchive.Invalid.invalid }
+        var target = path(owner)
+        try FileManager.default.createDirectory(at:target.deletingLastPathComponent(),withIntermediateDirectories:true)
         try JSONEncoder().encode(merged).write(to:target,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? target.setResourceValues(values)
-        return merged
     }
     static func clear(_ owner:Int) throws {
         let p = path(owner)
