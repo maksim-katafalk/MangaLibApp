@@ -123,6 +123,7 @@ private struct SyncFolder:Sendable {
     }
     func run(_ api:Service,restore:String? = nil,automatic:Bool = true) {
         let uid = api.owner,k = Self.key(uid)
+        guard uid != 0 || UserDefaults.standard.integer(forKey:"lastAccount") == 0 else { return }
         guard !Privacy.isOn,!reading,defaults.bool(forKey:k+"enabled"),!api.hasLogin || uid > 0 else { return }
         if busy { if automatic { queued = true }; return }
         if automatic && (!defaults.bool(forKey:k+"folder") && GoogleClient.validated(defaults.string(forKey:k+"client")) == nil ||

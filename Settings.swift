@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct HistoryView:View {
+    @AppStorage("accent") private var accent = Accent.standard
     @EnvironmentObject var api:Service
     @AppStorage("privateReading") var incognito = false
     @State private var items:[Visit] = []
@@ -24,18 +25,19 @@ struct HistoryView:View {
             }
         }
         .navigationTitle("История")
-        .toolbar { if !items.isEmpty { Button("Очистить") { clear = true } } }
+        .toolbar { if !items.isEmpty { Button { clear = true } label: { Text("Очистить").foregroundStyle(Accent.color(accent)) } } }
         .alert("Очистить историю и локальные позиции чтения?",isPresented:$clear) {
             Button("Отмена",role:.cancel) {}
             Button("Удалить",role:.destructive) { OfflineSync.shared.forget(api.owner); Visit.erase(api.owner); refresh() }
         }
         .onReceive(NotificationCenter.default.publisher(for:.cloudApplied)) { _ in refresh() }
-        .onAppear { refresh() }.onChange(of:api.user) { _,_ in refresh() }.onChange(of:incognito) { _,_ in refresh() }
+        .onAppear { refresh() }.onChange(of:api.owner) { _,_ in selected = nil; clear = false; refresh() }.onChange(of:incognito) { _,_ in refresh() }
         .sheet(item:$selected,onDismiss:refresh) { Contents(book:$0) }
     }
 }
 
 struct OfflineView:View {
+    @AppStorage("accent") private var accent = Accent.standard
     var slug:String? = nil
     @State private var editing = false
     @State private var marked = Set<UUID>()
@@ -90,14 +92,17 @@ struct OfflineView:View {
                 HStack(spacing:12) {
                     if editing {
                         Image(systemName:marked.contains(chapter.id) ? "checkmark.circle.fill" : "circle")
-                            .font(.title2).foregroundStyle(.tint)
+                            .font(.title2).foregroundStyle(Accent.color(accent))
+                    }
+                    if slug == nil {
+                        BookCover(url:chapter.book.cover).frame(width:48,height:68).clipShape(RoundedRectangle(cornerRadius:8))
                     }
                     VStack(alignment:.leading,spacing:6) {
                         if slug == nil { Text(chapter.book.title).font(.headline).lineLimit(2) }
                         Text(chapter.edition.lineTitle).font(slug == nil ? .subheadline : .headline)
                         Text(chapter.edition.team).font(.caption).foregroundStyle(.secondary)
                         if chapter.complete && slug == nil {
-                            Label("Читать офлайн",systemImage:"checkmark.circle.fill").foregroundStyle(.tint).font(.caption)
+                            Label("Читать офлайн",systemImage:"checkmark.circle.fill").foregroundStyle(Accent.color(accent)).font(.caption)
                         }
                     }.frame(maxWidth:.infinity,alignment:.leading).multilineTextAlignment(.leading)
                 }.contentShape(Rectangle())
@@ -143,13 +148,13 @@ struct OfflineView:View {
         .toolbar {
             ToolbarItemGroup(placement:.topBarTrailing) {
                 if !list.isEmpty {
-                    Button(editing ? "Готово" : "Выбрать") { if editing { reset() } else { editing = true } }
+                    Button { if editing { reset() } else { editing = true } } label: { Text(editing ? "Готово" : "Выбрать").foregroundStyle(Accent.color(accent)) }
                 }
                 if !list.isEmpty || hasQueue {
                     Menu {
                         if list.count > 1 { sortMenu; Divider() }
                         Button("Удалить все",systemImage:"trash.fill",role:.destructive) { ask(ids,all:true) }
-                    } label: { Image(systemName:"ellipsis") }.accessibilityLabel("Управление загрузками")
+                    } label: { Image(systemName:"ellipsis").foregroundStyle(Accent.color(accent)) }.accessibilityLabel("Управление загрузками")
                 }
             }
         }
@@ -239,15 +244,11 @@ struct SettingsView:View {
     var interface:some View {
         Section("Интерфейс") {
             VStack(alignment:.leading,spacing:10) {
-                Label("Тема",systemImage:"circle.lefthalf.filled")
-                Picker("Тема",selection:$theme) {
-                    Text("Авто").tag(0)
-                    Text("Светлая").tag(1)
-                    Text("Тёмная").tag(2)
-                }.pickerStyle(.segmented)
+                Label("Тема",systemImage:"circle.lefthalf.filled").foregroundStyle(chosen)
+                AccentSegments(title:"Тема",options:["Авто","Светлая","Тёмная"],selection:$theme)
             }.padding(.vertical,6)
             VStack(alignment:.leading,spacing:10) {
-                Label("Акцентный цвет",systemImage:"paintpalette")
+                Label("Акцентный цвет",systemImage:"paintpalette").foregroundStyle(chosen)
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:34))],spacing:10) {
                     ForEach(Accent.colors.indices,id:\.self) { i in
                         Button { accent = i } label: {
@@ -261,14 +262,14 @@ struct SettingsView:View {
             NavigationLink { IconPicker() } label: { Label("Иконка приложения",systemImage:"app.dashed").foregroundStyle(chosen) }
             NavigationLink { LayoutOptions() } label: {
                 HStack {
-                    Label { Text("Отображение поиска").foregroundStyle(Color.primary) } icon: { Image(systemName:"magnifyingglass").foregroundStyle(chosen) }
+                    Label { Text("Отображение поиска").foregroundStyle(chosen) } icon: { Image(systemName:"magnifyingglass").foregroundStyle(chosen) }
                     Spacer(minLength:6)
                     Text(rows ? "Список" : "\(columns) столбца").foregroundStyle(chosen)
                 }.foregroundStyle(chosen)
             }
             NavigationLink { LayoutOptions(chapters:true) } label: {
                 HStack {
-                    Label { Text("Список глав").foregroundStyle(Color.primary) } icon: { Image(systemName:"list.bullet").foregroundStyle(chosen) }
+                    Label { Text("Список глав").foregroundStyle(chosen) } icon: { Image(systemName:"list.bullet").foregroundStyle(chosen) }
                     Spacer(minLength:6)
                     Text(ChapterPreview.names[min(max(0,chapterStyle),2)]).foregroundStyle(chosen)
                 }.foregroundStyle(chosen)
@@ -284,7 +285,7 @@ struct SettingsView:View {
         Section {
             NavigationLink { ReadingLayoutOptions() } label: {
                 HStack {
-                    Label { Text("Режим чтения").foregroundStyle(Color.primary) } icon: { Image(systemName:"book.pages").foregroundStyle(chosen) }
+                    Label { Text("Режим чтения").foregroundStyle(chosen) } icon: { Image(systemName:"book.pages").foregroundStyle(chosen) }
                     Spacer(minLength:8)
                     Text(ReadingLayoutOptions.name(mode)).foregroundStyle(chosen)
                 }
@@ -311,6 +312,9 @@ struct SettingsView:View {
         Form {
             account
             Section {
+                NavigationLink { ServerPanel() } label: {
+                    Label("Серверы MangaLib",systemImage:"network").foregroundStyle(chosen)
+                }
                 NavigationLink { SyncPanel(owner:api.owner).id(api.owner) } label: {
                     Label("Синхронизация",systemImage:"arrow.triangle.2.circlepath.icloud").foregroundStyle(chosen)
                 }
@@ -329,10 +333,10 @@ struct SettingsView:View {
                 if !incognito { LabeledContent("Тайтлов в истории",value:String(Visit.list(api.owner).count)) }
                 NavigationLink { OfflineView() } label: { Label("Загрузки",systemImage:"arrow.down.circle").foregroundStyle(chosen) }
                 NavigationLink { DownloadSettings() } label: { Label("Настройки загрузок",systemImage:"slider.horizontal.3").foregroundStyle(chosen) }
-                Button("Очистить кеш · \(ByteCountFormatter.string(fromByteCount:Int64(cache),countStyle:.file))") {
+                Button("Очистить кеш страниц · \(ByteCountFormatter.string(fromByteCount:Int64(cache),countStyle:.file))") {
                     Task { await PageBytes.shared.clear(); cache = await PageBytes.shared.size() }
                 }
-            } header: { Text("На устройстве") } footer: { Text("Очистка кеша сохраняет скачанные главы.") }
+            } header: { Text("На устройстве") } footer: { Text("Обложки и скачанные главы останутся на устройстве.") }
             Section {
                 NavigationLink { LogView() } label: { Label("Журнал событий",systemImage:"doc.text.magnifyingglass").foregroundStyle(chosen) }
             } footer: { VersionFooter() }

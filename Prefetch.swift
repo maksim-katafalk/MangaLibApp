@@ -5,10 +5,13 @@ import CryptoKit
 actor PageBytes {
     static let shared = PageBytes()
     private let ram = NSCache<NSURL,NSData>()
-    private var pending:[URL:(id:UUID,task:Task<Data,Error>)] = [:]
-    func interruptPending() {
-        for entry in pending.values { entry.task.cancel() }
-        pending.removeAll()
+    private struct Fetch:Hashable { let url:URL; let wifi:Bool; let revision:Int }
+    private var pending:[Fetch:(id:UUID,task:Task<Data,Error>)] = [:]
+    func interruptPending(before revision:Int) {
+        for (key,entry) in pending where key.revision < revision {
+            entry.task.cancel()
+            pending.removeValue(forKey:key)
+        }
     }
     private let folder = URL.cachesDirectory.appendingPathComponent("Reader",isDirectory:true)
     private let fs = FileManager.default
@@ -53,7 +56,8 @@ actor PageBytes {
     func get(_ url:URL,wifiOnly:Bool = false) async throws -> Data {
         if url.isFileURL { return try Data(contentsOf:url,options:.mappedIfSafe) }
         if let data = ram.object(forKey:url as NSURL) { return data as Data }
-        if let task = pending[url]?.task { return try await task.value }
+        let key = Fetch(url:url,wifi:wifiOnly,revision:Routes.shared.epoch)
+        if let task = pending[key]?.task { return try await task.value }
         let epoch = generation
         let retain = !Privacy.isOn && Leaf.location(url.absoluteString) != nil
         let path = cacheFile(url)
@@ -65,15 +69,15 @@ actor PageBytes {
             var request = URLRequest(url:url)
             if wifiOnly { request.allowsCellularAccess = false }
             request.setValue("https://mangalib.org/",forHTTPHeaderField:"Referer")
-            let (bytes,response) = try await Artwork.http.data(for:request)
+            let (bytes,response) = try await Routes.shared.get(request) { try await Artwork.http.data(for:$0) }
             guard (response as? HTTPURLResponse)?.statusCode == 200,
                   let image = CGImageSourceCreateWithData(bytes as CFData,nil),
                   CGImageSourceGetCount(image) > 0 else { throw Problem("Нет изображения.") }
             return bytes
         }
         let token = UUID()
-        pending[url] = (token,task)
-        defer { if pending[url]?.id == token { pending[url] = nil } }
+        pending[key] = (token,task)
+        defer { if pending[key]?.id == token { pending[key] = nil } }
         let bytes = try await task.value
         if epoch == generation {
             ram.setObject(bytes as NSData,forKey:url as NSURL,cost:bytes.count)

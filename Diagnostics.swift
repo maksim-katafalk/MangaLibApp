@@ -140,6 +140,10 @@ struct Diagnostics:View {
             } header: { Text("Подключение") } footer: {
                 Text("Проверка Drive запрашивает только список файлов приложения. Копии остаются без изменений.")
             }.disabled(checking || privacy)
+            Section("Сеть и файлы") {
+                NavigationLink { ServerPanel(debug:true) } label: { Label("Серверы и отклик",systemImage:"network") }
+                NavigationLink { OfflineInspector() } label: { Label("Офлайн-данные",systemImage:"internaldrive") }
+            }.disabled(privacy)
             Section("Система") {
                 rows(system)
                 Button("Обновить сведения") { refreshID += 1 }

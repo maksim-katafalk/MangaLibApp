@@ -175,6 +175,10 @@ struct DownloadBatch:Codable,Identifiable {
                         staged += 1
                     } catch {
                         guard owner == service.owner,!Privacy.isOn else { return }
+                        if error is CancellationError {
+                            guard !Task.isCancelled,service.online == true else { return }
+                            continue
+                        }
                         EventLog.shared.write(.download,"Не удалось подготовить главу",error:error)
                         if error is URLError, let i = batches.firstIndex(where:{$0.id == job.id}) {
                             batches[i].message = service.explain(error) + " Очередь сохранена."

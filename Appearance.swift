@@ -9,7 +9,7 @@ struct ContrastToggle:ToggleStyle {
             configuration.isOn.toggle()
         } label: {
             HStack(spacing:14) {
-                configuration.label.foregroundStyle(Color.primary)
+                configuration.label.foregroundStyle(.tint)
                 Spacer(minLength:0)
                 Capsule()
                     .fill(configuration.isOn ? color : Color(white:0.34))
@@ -246,5 +246,61 @@ struct ReadingLayoutOptions:View {
         .toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
         .navigationTitle("Режим чтения").navigationBarTitleDisplayMode(.inline)
 
+    }
+}
+
+// Keep the selected tab in sync when a tab's navigation stack is reused by UIKit.
+struct WindowAccent:UIViewRepresentable {
+    let index:Int
+    let tab:Int
+    @Environment(\.colorScheme) var scheme
+    final class Anchor:UIView {
+        var accent:UIColor = .label
+        override func didMoveToWindow() { super.didMoveToWindow(); apply() }
+        func apply() {
+            guard let window else { return }
+            window.tintColor = accent
+            func visit(_ controller:UIViewController) {
+                if let tabs = controller as? UITabBarController { tabs.tabBar.tintColor = accent }
+                for child in controller.children { visit(child) }
+            }
+            if let root = window.rootViewController { visit(root) }
+        }
+    }
+    func makeUIView(context:Context) -> Anchor {
+        let v = Anchor()
+        v.isUserInteractionEnabled = false
+        return v
+    }
+    func updateUIView(_ uiView:Anchor,context:Context) {
+        let traits = UITraitCollection(userInterfaceStyle:scheme == .dark ? .dark : .light)
+        uiView.accent = UIColor(Accent.color(index)).resolvedColor(with:traits)
+        DispatchQueue.main.async { [weak uiView] in uiView?.apply() }
+    }
+}
+
+struct AccentSegments:View {
+    let title:String
+    let options:[String]
+    @Binding var selection:Int
+    @AppStorage("accent") private var accent = Accent.standard
+    @Environment(\.dynamicTypeSize) private var size
+    var body:some View {
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing:2)) : AnyLayout(HStackLayout(spacing:2))
+        layout {
+            ForEach(options.indices,id:\.self) { i in
+                Button {
+                    withAnimation(.easeOut(duration:0.14)) { selection = i }
+                } label: {
+                    Text(options[i]).font(.subheadline.weight(selection == i ? .semibold : .regular))
+                        .foregroundStyle(selection == i ? Accent.color(accent) : Color.primary)
+                        .padding(.horizontal,4).frame(maxWidth:.infinity,minHeight:34)
+                        .background(selection == i ? Accent.color(accent).opacity(0.16) : Color.clear,in:RoundedRectangle(cornerRadius:15))
+                        .overlay { if selection == i { RoundedRectangle(cornerRadius:15).strokeBorder(Accent.color(accent).opacity(0.55),lineWidth:1) } }
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityAddTraits(selection == i ? .isSelected : [])
+            }
+        }.padding(3).background(Color(uiColor:.tertiarySystemFill),in:RoundedRectangle(cornerRadius:18))
+        .accessibilityElement(children:.contain).accessibilityLabel(title)
     }
 }

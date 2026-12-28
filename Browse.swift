@@ -96,6 +96,9 @@ struct Home:View {
             Tab("Настройки",systemImage:"gearshape",value:3) { NavigationStack { SettingsView() } }
             Tab("Поиск",systemImage:"magnifyingglass",value:4,role:.search) { CatalogSearch().id(stackID[4]) }
         }
+        .tint(Accent.color(accent))
+        .background { WindowAccent(index:accent,tab:selection).frame(width:0,height:0) }
+        .background { PosterWarmup() }
     }
     private var activeTabs:some View {
         tabs.onAppear {
@@ -156,7 +159,7 @@ struct Home:View {
         }
     }
     var body:some View {
-        syncedTabs.onOpenURL(perform:openLink)
+        syncedTabs.tint(Accent.color(accent)).onOpenURL(perform:openLink)
         .sheet(isPresented:$showDownloads) {
             NavigationStack { OfflineView().toolbar { ToolbarItem(placement:.cancellationAction) { Button("Закрыть") { showDownloads = false } } } }
         }
@@ -222,6 +225,7 @@ struct Poster:View {
     }
 }
 struct BookLine:View {
+    @AppStorage("accent") private var accent = Accent.standard
     let book:Book
     var detail:String = ""
     var body:some View {
@@ -232,7 +236,7 @@ struct BookLine:View {
                 if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
             }
             Spacer()
-            Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+            Image(systemName:"chevron.right").font(.caption).foregroundStyle(Accent.color(accent))
         }.contentShape(Rectangle()).multilineTextAlignment(.leading)
     }
 }
@@ -258,6 +262,7 @@ extension Service {
 }
 
 struct Discover:View {
+    @AppStorage("accent") private var accent = Accent.standard
     @EnvironmentObject var api:Service
     @AppStorage("privateReading") var incognito = false
     @State private var selected:Book?
@@ -333,7 +338,7 @@ struct Discover:View {
                 if incognito { Label("Приватное чтение",systemImage:"eye.slash.fill").foregroundStyle(.secondary).padding(.horizontal) }
                 else if let visit = recent {
                     VStack(alignment:.leading,spacing:12) {
-                        Text("Продолжить чтение").font(.title2.bold())
+                        Text("Продолжить чтение").font(.title2.bold()).foregroundStyle(Accent.color(accent))
                         Button { selected = visit.book } label: {
                             BookLine(book:visit.book,detail:"Глава \(visit.edition.num) · стр. \(visit.page)")
                         }.buttonStyle(.plain).padding(12)
@@ -344,7 +349,7 @@ struct Discover:View {
                     VStack(spacing:0) {
                       if shelves[i] != nil || (api.online != false && failed[i] == nil) {
                        VStack(alignment:.leading,spacing:12) {
-                        Text(headings[i]).font(.title2.bold()).padding(.horizontal).accessibilityAddTraits(.isHeader)
+                        Text(headings[i]).font(.title2.bold()).foregroundStyle(Accent.color(accent)).padding(.horizontal).accessibilityAddTraits(.isHeader)
                         if let row = shelves[i] {
                             if !row.isEmpty {
                                 ScrollView(.horizontal) {
@@ -368,7 +373,7 @@ struct Discover:View {
             if !failed.isEmpty && !checking { retryAll() }
         }
         .onReceive(NotificationCenter.default.publisher(for:.cloudApplied)) { _ in refreshVisit() }
-        .onAppear { refreshVisit() }.onChange(of:api.user) { _,_ in refreshVisit() }
+        .onAppear { refreshVisit() }.onChange(of:api.owner) { _,_ in selected = nil; refreshVisit() }
         .onChange(of:incognito) { _,_ in refreshVisit() }
         .sheet(item:$selected,onDismiss:refreshVisit) { Contents(book:$0) }
     }

@@ -7,10 +7,13 @@ enum Artwork {
         c.httpMaximumConnectionsPerHost = 4
         c.timeoutIntervalForRequest = 24
         c.urlCache = nil
+        c.httpCookieStorage = nil
         return URLSession(configuration:c)
     }()
-    static func image(_ url:URL, width:CGFloat) async throws -> UIImage {
-        let bytes = try await PageBytes.shared.get(url)
+    static func image(_ url:URL, width:CGFloat,coverOnline:Bool? = nil) async throws -> UIImage {
+        let bytes:Data
+        if let coverOnline { bytes = try await CoverCache.shared.get(url,online:coverOnline) }
+        else { bytes = try await PageBytes.shared.get(url) }
         try Task.checkCancellation()
         guard let source = CGImageSourceCreateWithData(bytes as CFData,nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
@@ -33,11 +36,11 @@ struct BookCover: View {
     var body:some View {
         Group {
             if let image { Image(uiImage:image).resizable().scaledToFill() }
-            else { Color.gray.opacity(0.18).overlay(Image(systemName:"book")) }
+            else { Color.gray.opacity(0.18).overlay(Image(systemName:"book").foregroundStyle(.tint)) }
         }.task(id:CoverKey(url:url,revision:api.network.revision)) {
             if displayed != url { displayed = url; image = nil }
-            guard image == nil, let url, api.online != false || url.isFileURL else { return }
-            let value = try? await Artwork.image(url,width:300)
+            guard image == nil, let url else { return }
+            let value = try? await Artwork.image(url,width:300,coverOnline:api.online == true)
             if !Task.isCancelled && displayed == url { image = value }
         }
     }

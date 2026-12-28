@@ -73,6 +73,7 @@ struct Contents:View {
         mark = nil
         problem = nil
         do {
+            if api.online == false { throw URLError(.notConnectedToInternet) }
             let response = try await api.request("/manga/\(book.id)/chapters",auth:id != nil && !incognito)
             guard let raw = Edition.unpack(response["data"]) else { throw Problem("Неизвестный формат оглавления.") }
             let chapters = Edition.parse(raw)
@@ -319,6 +320,7 @@ struct Contents:View {
             }
         }
         .task(id:version) {
+            guard api.online != false else { return }
             let fields = ["summary","authors","genres","rate","releaseDate","chap_count"]
             if let response = try? await api.request("/manga/\(book.id)",auth:false,fields:fields),
                let data = response["data"] as? Object { details = TitleInfo(data) }
@@ -539,6 +541,10 @@ struct Reader:View {
                 return
             }
             await ahead.prepare(api,book,next,owner)
+        }
+        .task(id:api.network.revision,priority:.utility) {
+            guard !incognito,api.online == true,let url = book.cover else { return }
+            await CoverCache.shared.warm([url],maxRequests:1,wifi:DownloadPolicy.wifiOnly)
         }
         .task(id:leaves.first?.id) {
             if let first = leaves.first, !first.url.isFileURL {

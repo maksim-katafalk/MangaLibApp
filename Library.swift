@@ -14,6 +14,7 @@ private struct ChapterBadge:View {
 }
 
 private struct ShelfTile:View {
+    @AppStorage("accent") private var accent = Accent.standard
     let book:Book
     let row:Bool
     let pinned:Bool
@@ -26,7 +27,7 @@ private struct ShelfTile:View {
             .overlay { BookCover(url:book.cover) }.clipShape(RoundedRectangle(cornerRadius:row ? 8 : 12))
             .overlay(alignment:.topTrailing) { ChapterBadge(count:count).padding(4) }
             .overlay(alignment:.bottomLeading) {
-                if pinned { Image(systemName:"pin.fill").foregroundStyle(.white).font(.caption2).padding(5).background(.black.opacity(0.8),in:Circle()).padding(4) }
+                if pinned { Image(systemName:"pin.fill").foregroundStyle(Accent.fill(accent)).font(.caption2).padding(5).background(.black.opacity(0.8),in:Circle()).padding(4) }
             }
             .overlay {
                 if editing {
@@ -41,7 +42,7 @@ private struct ShelfTile:View {
             Text(book.title).font(row ? .headline : .subheadline.weight(.semibold))
                 .lineLimit(2,reservesSpace:!row).multilineTextAlignment(.leading)
             HStack(spacing:6) {
-                if offline > 0 { Label("\(offline)",systemImage:"arrow.down.circle.fill").foregroundStyle(.tint).accessibilityLabel("Загружено глав \(offline)") }
+                if offline > 0 { Label("\(offline)",systemImage:"arrow.down.circle.fill").foregroundStyle(Accent.color(accent)).accessibilityLabel("Загружено глав \(offline)") }
                 if let p = book.page,p > 0 { Text("Стр. \(p)").lineLimit(1) }
                 else if row && offline == 0 { Text("Открыть главы") }
             }.font(.caption).foregroundStyle(.secondary)
@@ -70,6 +71,8 @@ struct LibraryView:View {
     @AppStorage("library.sort") private var sort = 0
     @AppStorage("privateReading") private var privacy = false
     @AppStorage("accent") private var accent = Accent.standard
+    @State private var snapshot = [Book]()
+    @State private var snapshotOwner = -1
     @State private var downloaded = false
     @State private var filtering = false
     @State private var onlyLocal = false
@@ -162,6 +165,8 @@ struct LibraryView:View {
     private var news:[String:Int] { Dictionary(tracked.map{($0.id,$0.count)},uniquingKeysWith:max) }
     private var available:[SavedChapter] { shelf.items.filter{$0.owner == api.owner && $0.complete} }
     private func localState() {
+        snapshotOwner = api.owner
+        snapshot = CachedLibrary.read(api.owner)
         pins = Set(UserDefaults.standard.stringArray(forKey:pinKey) ?? [])
         let bytes = UserDefaults.standard.data(forKey:pinKey+".books") ?? Data()
         pinBooks = ((try? JSONDecoder().decode([Book].self,from:bytes)) ?? []).filter { pins.contains($0.id) }
@@ -171,6 +176,8 @@ struct LibraryView:View {
     private func visible(_ files:[SavedChapter],_ counts:[String:Int]) -> [Book] {
         var seen = Set<String>()
         var books = downloaded ? files.map(\.book) : api.books
+        if !downloaded && api.folder == 0 && api.hasLogin && snapshotOwner == api.owner &&
+              (api.online != true || api.connectionError != nil || api.restoring) { books += snapshot }
         if !downloaded && api.folder == 0 { books += tracked.map(\.book) + files.map(\.book) + pinBooks }
         let local = Set(files.map { $0.book.id })
         let q = term
@@ -233,7 +240,7 @@ struct LibraryView:View {
                 }.pickerStyle(.inline)
             } label: { Label("Сортировка",systemImage:"arrow.up.arrow.down") }
             Button("Обновить",systemImage:"arrow.clockwise") { Task { await refresh() } }.disabled(api.busy)
-        } label: { Image(systemName:"ellipsis") }.accessibilityLabel("Вид и сортировка")
+        } label: { Image(systemName:"ellipsis").foregroundStyle(Accent.color(accent)) }.accessibilityLabel("Вид и сортировка")
     }
     private func actions(_ books:[Book]) -> some View {
         let all = Set(books.map(\.id))
@@ -256,22 +263,20 @@ struct LibraryView:View {
         }.font(.subheadline.bold()).padding().background(.bar)
     }
     @ViewBuilder private func controls(_ total:Int) -> some View {
-        Picker("Раздел",selection:$downloaded) {
-            Text("Все").tag(false)
-            Text("Скачанные").tag(true)
-        }.pickerStyle(.segmented).disabled(editing)
+        AccentSegments(title:"Раздел",options:["Все","Скачанные"],
+            selection:Binding(get:{downloaded ? 1 : 0},set:{downloaded = $0 == 1})).disabled(editing)
         HStack {
             if !downloaded && api.user != nil {
                 Menu {
                     ForEach(api.folders.keys.sorted(),id:\.self) { key in
                         Button(api.folders[key] ?? "") { api.perform { try await api.load(key) } }
                     }
-                } label: { Label(api.folders[api.folder] ?? "Все папки",systemImage:"folder") }
-                    .disabled(api.busy || editing || api.restoring || scanning).lineLimit(1)
+                } label: { Label(api.folders[api.folder] ?? "Все папки",systemImage:"folder").foregroundStyle(Accent.color(accent)) }
+                    .disabled(api.online != true || api.busy || editing || api.restoring || scanning).lineLimit(1)
             }
             Spacer()
             NavigationLink { OfflineView() } label: {
-                Label("Загрузки · \(total)",systemImage:"arrow.down.circle.fill")
+                Label("Загрузки · \(total)",systemImage:"arrow.down.circle.fill").foregroundStyle(Accent.color(accent))
             }
         }.font(.subheadline.weight(.semibold)).frame(minHeight:38)
         if filtered {
@@ -317,7 +322,7 @@ struct LibraryView:View {
                     }
                 }
                 if !downloaded && api.busy { ProgressView().frame(maxWidth:.infinity) }
-                else if !downloaded && api.more && !scanning && !api.restoring {
+                else if !downloaded && api.online == true && api.more && !scanning && !api.restoring {
                     Button("Загрузить ещё") { api.perform { try await api.load(api.folder,append:true) } }.frame(maxWidth:.infinity)
                 }
             }.padding(.horizontal,16).padding(.vertical,10)
@@ -327,16 +332,17 @@ struct LibraryView:View {
                 if editing { Button("Готово") { finish() } }
                 else {
                     Button { filtering = true } label: {
-                        Image(systemName:filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        Image(systemName:filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle").foregroundStyle(Accent.color(accent))
                     }.accessibilityLabel("Фильтры")
                     Button { updates = true } label: {
-                        Image(systemName:unread > 0 ? "bell.fill" : "bell")
+                        Image(systemName:unread > 0 ? "bell.fill" : "bell").foregroundStyle(Accent.color(accent))
                             .overlay(alignment:.topTrailing) { ChapterBadge(count:unread).fixedSize().offset(x:9,y:-6) }
                     }.accessibilityLabel("Обновления, новых глав \(unread)")
                     options
                 }
             }
         }
+        .onChange(of:api.online) { _,_ in localState() }
         .task(id:scanKey) { await scan() }
         .sheet(isPresented:$filtering) { filters }
         .safeAreaInset(edge:.bottom) { if editing { actions(books) } }

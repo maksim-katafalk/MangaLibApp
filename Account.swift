@@ -315,12 +315,14 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         wasWiFi = wifi
         Shelf.shared.wireless = wifi
         guard network.revision != old.revision else { return }
+        Routes.shared.reset()
         profileJob?.cancel()
         restoring = false
         retryProfile = false
         connectionError = nil
         if !available {
-            Task { await PageBytes.shared.interruptPending() }
+            let revision = Routes.shared.epoch
+            Task { await PageBytes.shared.interruptPending(before:revision) }
             EventLog.shared.write(.network,"Нет сети")
             Shelf.shared.schedule()
             return
@@ -395,6 +397,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         retryProfile = false
         let result = SecItemDelete(Session.key as CFDictionary)
         OfflineSync.shared.forget(owner)
+        CachedLibrary.clear(owner)
         generation += 1
         refreshing?.cancel()
         refreshing = nil
@@ -444,7 +447,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         if path == "/bookmarks", body != nil, Privacy.isOn { throw Problem("Включён приватный режим.") }
         let area:LogArea = path.hasPrefix("/auth/") ? .account : path.hasPrefix("/bookmarks") ? .sync : .network
         let bytes:Data, response:URLResponse
-        do { (bytes,response) = try await http.data(for:r) }
+        do { (bytes,response) = try await Routes.shared.get(r) { try await self.http.data(for:$0) } }
         catch {
             EventLog.shared.write(area,"Сетевой запрос не выполнен",error:error)
             throw error
@@ -523,5 +526,6 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         page = p
         books = list
         more = !rows.isEmpty && (result["links"] as? Object)?["next"] is String
+        if selected == 0 && !Privacy.isOn { CachedLibrary.store(list,owner:user,partial:more) }
     }
 }
