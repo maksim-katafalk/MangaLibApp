@@ -541,6 +541,10 @@ struct Reader:View {
     }
     @State private var jump = 0
     @State private var confirm = false
+    private var positionSaved:Bool {
+        guard let mark,let edition else { return false }
+        return mark.item == edition.id && mark.page == spot.page
+    }
     @State private var requestTarget:Edition?
     @State private var draft:Double?
     private var hidden:Set<Int> { current?.hidden ?? [] }
@@ -603,14 +607,26 @@ struct Reader:View {
         if phase == .active { meter.observe(owner,book.id,place) }
         let moved = lastRead?.page != place.page
         lastRead = place
-        guard moved else { return }
-        // Avoid decoding and re-encoding 150 history rows on every scroll frame.
+        // A settled scroll can change only the offset within a long page.
+        // Persist that offset too, without scheduling a second network update.
         writeback?.cancel()
         writeback = Task {
             do { try await Task.sleep(for:.milliseconds(220)) } catch { return }
-            guard alive,let p = lastRead,p.item == e.id else { return }
-            record(p,e)
+            guard alive,owner == api.owner,!Privacy.isOn,let p = lastRead,p.item == e.id else { return }
+            p.write(key)
+            let history = Visit.key(owner)
+            let snapshot = UserDefaults.standard.data(forKey:history)
+            let entry = Visit(book:book,edition:e,page:p.page,date:Date())
+            // Move the history JSON work off the UI thread. A synchronous save
+            // on close, a profile switch or a history reset always wins.
+            let updated = await Task.detached(priority:.utility) {
+                entry.prepending(to:snapshot)
+            }.value
+            guard let updated,!Task.isCancelled,alive,owner == api.owner,!Privacy.isOn,
+                  UserDefaults.standard.data(forKey:history) == snapshot else { return }
+            UserDefaults.standard.set(updated,forKey:history)
         }
+        guard moved else { return }
         guard e.inferred != true else { return }
         if offline { OfflineSync.shared.record(owner,book,e,place,offlineBaseline,leaves.count) }
         else {
@@ -820,9 +836,13 @@ struct Reader:View {
             SyncStore.shared.run(api)
             if incognito { Task { await PageBytes.shared.releaseMemory() } }
         }
-        .alert("Сохранить на MangaLib?",isPresented:$confirm) {
-            Button("Сохранить") { if let e = edition, ready { writer.offer(api,book,$mark,e,spot,leaves.count,manual:true) } }
-            Button("Отмена",role:.cancel) {}
+        .alert(positionSaved ? "Позиция уже сохранена" : "Сохранить на MangaLib?",isPresented:$confirm) {
+            if positionSaved {
+                Button("Готово",role:.cancel) {}
+            } else {
+                Button("Сохранить") { if let e = edition, ready { writer.offer(api,book,$mark,e,spot,leaves.count,manual:true) } }
+                Button("Отмена",role:.cancel) {}
+            }
         } message: { Text("\(edition?.title ?? "") · страница \(spot.page)\n\(edition?.displayTeam ?? "")") }
         .alert("Перейти к другой главе?",isPresented:Binding(get:{requestTarget != nil},set:{if !$0 {requestTarget = nil}}),presenting:requestTarget) { target in
             Button("Читать") { open(target) }
@@ -892,10 +912,9 @@ struct Reader:View {
             else if edition?.inferred == true { Image(systemName:"iphone").accessibilityLabel("Позиция только на устройстве") }
             else if offline { Image(systemName:"arrow.down.circle.fill") }
             else if adding { ProgressView() }
-            else if let e = edition, let old = mark {
-                let matches = old.item == e.id && old.page == spot.page
+            else if edition != nil,mark != nil {
                 Button { confirm = true } label: { Image(systemName:"bookmark.fill") }
-                    .accessibilityLabel(matches ? "Позиция сохранена" : "Сохранить на сайте").disabled(!ready || matches)
+                    .accessibilityLabel(positionSaved ? "Позиция сохранена" : "Сохранить на сайте").disabled(!ready)
             } else if let e = edition, api.user != nil {
                 Menu {
                     Section("Добавить в папку MangaLib") {

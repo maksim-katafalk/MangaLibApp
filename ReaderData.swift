@@ -325,8 +325,21 @@ enum ReaderEdges {
                 let middle = CGPoint(x:0,y:single.cells[0].frame.minY+298.5)
                 let kept = both.anchored(from:single,offset:middle,fallback:fallback)
                 precondition(kept.y == both.cells[1].frame.minY+298.5)
+            } else {
+                // Simulate a fetch completing with a page and a divider both
+                // visible. Neither the swipe nor its reverse should snap.
+                let extended = lane([b,c],a.edition,nil)
+                for x:CGFloat in [0.25,143.5,196.5,305,469.5,589.5,774.75] {
+                    let partial = CGPoint(x:x,y:0)
+                    let added = extended.anchored(from:single,offset:partial,fallback:fallback)
+                    precondition(added.x == x + (mode == 2 ? screen.width : 0))
+                    let expanded = both.anchored(from:extended,offset:added,fallback:fallback)
+                    precondition(expanded.x == x + screen.width)
+                    precondition(single.anchored(from:both,offset:expanded,fallback:fallback) == partial)
+                }
             }
         }
+        print("Partial swipes across both sides of the divider passed in LTR and RTL")
         var short = page
         short["height"] = 345
         let tiny = Leaf(short,index:0,item:123)!
@@ -558,7 +571,12 @@ struct ReadingLane {
         let prior = old.cells[i]
         guard let j = indices[prior.content.key] else { return position(fallback) }
         let frame = cells[j].frame
-        if mode != 0 { return frame.origin }
+        if mode != 0 {
+            // Pagination is owned by UIScrollView. Preserve a partial drag,
+            // including when the same cell moves because of an RTL append.
+            guard frame.width == prior.frame.width else { return frame.origin }
+            return clamp(CGPoint(x:offset.x + (frame.minX-prior.frame.minX),y:0))
+        }
         let local = offset.y-prior.frame.minY
         let delta = frame.height == prior.frame.height ? local : local*frame.height/max(1,prior.frame.height)
         return clamp(CGPoint(x:0,y:frame.minY+delta))

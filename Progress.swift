@@ -7,9 +7,16 @@ struct Visit:Equatable,Codable, Identifiable {
     let page:Int
     let date:Date
     static func key(_ owner:Int) -> String { "history.v1.\(owner)" }
-    static func list(_ owner:Int) -> [Visit] {
-        guard let data = UserDefaults.standard.data(forKey:key(owner)) else { return [] }
+    static func decodeHistory(_ data:Data?) -> [Visit] {
+        guard let data else { return [] }
         return (try? JSONDecoder().decode([Visit].self,from:data)) ?? []
+    }
+    static func list(_ owner:Int) -> [Visit] {
+        decodeHistory(UserDefaults.standard.data(forKey:key(owner)))
+    }
+    func prepending(to data:Data?) -> Data? {
+        let rows = Self.decodeHistory(data).filter { $0.id != id }
+        return try? JSONEncoder().encode([self] + Array(rows.prefix(149)))
     }
     static func save(_ owner:Int, _ items:[Visit]) {
         if let data = try? JSONEncoder().encode(Array(items.prefix(150))) {
@@ -18,7 +25,10 @@ struct Visit:Equatable,Codable, Identifiable {
     }
     func record(_ owner:Int) {
         guard !Privacy.isOn else { return }
-        Self.save(owner,[self] + Self.list(owner).filter{$0.id != id})
+        let history = Self.key(owner)
+        if let updated = prepending(to:UserDefaults.standard.data(forKey:history)) {
+            UserDefaults.standard.set(updated,forKey:history)
+        }
     }
     static func erase(_ owner:Int, book:String? = nil) {
         let prefix = "place.\(owner)." + (book ?? "")

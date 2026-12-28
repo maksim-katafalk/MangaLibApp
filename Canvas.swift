@@ -331,8 +331,11 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     private func buildLane() {
         let next = ReadingLane(model.chapters,before:model.before,after:model.after,filter:model.filter,
                                mode:model.mode,viewport:bounds.size,gap:model.gap)
-        let point:CGPoint
-        if let lane,jumpTo == nil {
+        let point:CGPoint?
+        if moving,jumpTo == nil,lane?.viewport == bounds.size,!visibleCellMoved(in:next) {
+            // Leave momentum and any rubber banding entirely to UIScrollView.
+            point = nil
+        } else if let lane,jumpTo == nil {
             point = next.anchored(from:lane,offset:contentOffset,fallback:last ?? model.start)
         } else { point = next.position(jumpTo ?? model.start) }
         requested = requested.filter { $0 == model.before?.id || $0 == model.after?.id }
@@ -342,8 +345,15 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         jumpTo = nil
         UIView.performWithoutAnimation {
             if contentSize != next.size { contentSize = next.size }
-            if contentOffset != point { contentOffset = point }
+            if let point,contentOffset != point { contentOffset = point }
         }
+    }
+    private func visibleCellMoved(in next:ReadingLane) -> Bool {
+        guard let lane,!lane.cells.isEmpty else { return true }
+        let i = lane.index(vertical ? bounds.minY : bounds.midX)
+        let cell = lane.cells[i]
+        guard let j = next.indices[cell.content.key] else { return true }
+        return next.cells[j].frame != cell.frame
     }
     override func layoutSubviews() {
         super.layoutSubviews()
