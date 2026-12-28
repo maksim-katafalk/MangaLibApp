@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 func number(_ value: Any?) -> Int? {
     if let n = value as? Int { return n }
     return (value as? String).flatMap(Int.init)
