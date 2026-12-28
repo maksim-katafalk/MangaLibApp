@@ -287,11 +287,6 @@ struct SettingsView:View {
     }
     @ViewBuilder var reading:some View {
         Section {
-            Toggle("Приватный режим",isOn:$incognito)
-        } header: { Text("Читалка") } footer: {
-            Text("Скрывает историю, приостанавливает статистику и сохранение прогресса. Новые загрузки, уведомления и дисковый кеш страниц отключены.")
-        }
-        Section {
             NavigationLink { ReadingLayoutOptions() } label: {
                 HStack {
                     Label { Text("Режим чтения").foregroundStyle(chosen) } icon: { Image(systemName:"book.pages").foregroundStyle(chosen) }
@@ -317,19 +312,17 @@ struct SettingsView:View {
             }
         })
     }
-    var body:some View {
+    private func category(_ name:String,_ symbol:String,_ color:Color) -> some View {
+        Label {
+            Text(name).foregroundStyle(.primary)
+        } icon: {
+            Image(systemName:symbol).font(.system(size:16,weight:.semibold))
+                .foregroundStyle(.white).frame(width:30,height:30)
+                .background(color.gradient,in:RoundedRectangle(cornerRadius:7))
+        }
+    }
+    private var alerts:some View {
         Form {
-            account
-            Section {
-                NavigationLink { ServerPanel() } label: {
-                    Label("Серверы MangaLib",systemImage:"network").foregroundStyle(chosen)
-                }
-                NavigationLink { SyncPanel(owner:api.owner).id(api.owner) } label: {
-                    Label("Синхронизация",systemImage:"arrow.triangle.2.circlepath.icloud").foregroundStyle(chosen)
-                }
-            }
-            interface
-            reading
             Section {
                 Toggle("Новые главы",isOn:permission($chapters)).disabled(incognito)
                 Toggle("Завершение всей загрузки",isOn:permission($files)).disabled(incognito)
@@ -337,6 +330,32 @@ struct SettingsView:View {
                 NavigationLink { Watchlist() } label: { Label("Отслеживаемые",systemImage:"bell").foregroundStyle(chosen) }
             } header: { Text("Уведомления") } footer: {
                 Text("Колокольчик в карточке тайтла включает отслеживание новых глав. О загрузках приходит одно уведомление на всю группу. Live Activities показывают название и прогресс на экране блокировки и в Dynamic Island.")
+            }
+        }.toggleStyle(AccentSwitchStyle()).tint(chosen).oledSurface().navigationTitle("Уведомления")
+    }
+    var body:some View {
+        Form {
+            account
+            Section {
+                NavigationLink { SyncPanel(owner:api.owner).id(api.owner) } label: {
+                    Label("Синхронизация",systemImage:"arrow.triangle.2.circlepath.icloud").foregroundStyle(chosen)
+                }
+            }
+        Section {
+            Toggle("Приватный режим",isOn:$incognito)
+        } header: { Text("Читалка") } footer: {
+            Text("Скрывает историю, приостанавливает статистику и сохранение прогресса. Новые загрузки, уведомления и дисковый кеш страниц отключены.")
+        }
+            Section {
+                NavigationLink {
+                    Form { interface }.toggleStyle(AccentSwitchStyle()).tint(chosen).oledSurface().navigationTitle("Интерфейс")
+                } label: { category("Интерфейс","textformat",.blue) }
+                NavigationLink {
+                    Form { reading }.toggleStyle(AccentSwitchStyle()).tint(chosen).oledSurface().navigationTitle("Читалка")
+                } label: { category("Читалка","book.fill",.green) }
+                NavigationLink { alerts } label: { category("Уведомления","bell.fill",.orange) }
+                NavigationLink { DownloadSettings() } label: { category("Настройки загрузок","arrow.down.circle.fill",.indigo) }
+                NavigationLink { ServerPanel() } label: { category("Серверы MangaLib","network",.gray) }
             }
             Section {
                 if !incognito {
@@ -347,7 +366,7 @@ struct SettingsView:View {
                     }
                 }
                 NavigationLink { OfflineView() } label: { Label("Загрузки",systemImage:"arrow.down.circle").foregroundStyle(chosen) }
-                NavigationLink { DownloadSettings() } label: { Label("Настройки загрузок",systemImage:"slider.horizontal.3").foregroundStyle(chosen) }
+
                 Button("Очистить кеш страниц · \(ByteCountFormatter.string(fromByteCount:Int64(cache),countStyle:.file))") {
                     Task { await PageBytes.shared.clear(); cache = await PageBytes.shared.size() }
                 }

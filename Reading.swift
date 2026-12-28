@@ -491,7 +491,6 @@ struct Reader:View {
     @AppStorage("downloads.wifi") private var wifiOnly = false
     @AppStorage("reader.chapterArrows") private var arrows = false
     @State private var interlude:ChapterBreak?
-    @State private var revealEdge:Edge = .top
     @State private var divider:ChapterBreak?
     @State private var returningToEnd = false
     @State private var pendingPlace:Spot?
@@ -596,7 +595,7 @@ struct Reader:View {
     }
     func finishTransition() {
         guard interlude != nil else { return }
-        withAnimation(reduceMotion ? nil : .easeOut(duration:0.28)) { interlude = nil }
+        withAnimation(reduceMotion ? nil : .easeOut(duration:0.17)) { interlude = nil }
         if let position = pendingPlace {
             pendingPlace = nil
             change(position,true)
@@ -609,8 +608,6 @@ struct Reader:View {
         pendingPlace = nil
         if let old = edition, old.id != choice.id {
             returningToEnd = choice.order < old.order
-            if mode == 0 { revealEdge = returningToEnd ? .bottom : .top }
-            else { revealEdge = (mode == 2) != returningToEnd ? .trailing : .leading }
             interlude = ChapterBreak(old:old,new:choice)
             let event:StaticString = returningToEnd ? "К предыдущей главе · режим" : "К следующей главе · режим"
             EventLog.shared.write(.reader,event,code:mode)
@@ -808,10 +805,10 @@ struct Reader:View {
                 PageCanvas(leaves:visible,mode:mode,start:spot,jump:jump,
                            background:PaperColor.resolve(paper),gap:mode == 0 ? CGFloat(min(16,max(0,gap))) : 0,
                            divider:noAdvance ? nil : divider,
-                           tapEdges:edges,revision:api.online == true ? api.network.revision : 0,changed:change,reachedEnd:{reachedEnd(e)},tap:{bars.toggle()},next:{
+                           tapEdges:edges,allowDown:!noBackSwipe,revision:api.online == true ? api.network.revision : 0,changed:change,reachedEnd:{reachedEnd(e)},tap:{bars.toggle()},next:{
                     if !noAdvance, edition?.id == e.id, requestTarget == nil, let next = divider?.new { navigate(next) }
                 },previous:{
-                    if !noBackSwipe, edition?.id == e.id, requestTarget == nil, let previous = e.neighbor(-1,in:list) { navigate(previous) }
+                    if (!noBackSwipe || mode != 0), edition?.id == e.id, requestTarget == nil, let previous = e.neighbor(-1,in:list) { navigate(previous) }
                 })
                 .id("\(e.id)-\(mode)").ignoresSafeArea()
                 .allowsHitTesting(interlude == nil).accessibilityHidden(interlude != nil)
@@ -825,7 +822,7 @@ struct Reader:View {
             }
             if let pause = interlude {
                 BreakScreen(pause:pause).ignoresSafeArea()
-                    .transition(reduceMotion ? .identity : .asymmetric(insertion:.identity,removal:.move(edge:revealEdge)))
+                    .transition(reduceMotion ? .identity : .asymmetric(insertion:.identity,removal:.opacity))
                     .accessibilityHidden(true).zIndex(1)
             }
             if bars || (leaves.isEmpty && interlude == nil) { controls.zIndex(2) }

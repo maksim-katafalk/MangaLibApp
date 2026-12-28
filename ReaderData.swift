@@ -301,6 +301,13 @@ enum ReaderEdges {
             precondition(PageRules.progress(0.25,mode:mode) == (mode == 2 ? 0.75 : 0.25))
             precondition(!PageRules.turn(mode:mode,dx:12,dy:12))
         }
+        for mode in [1,2] {
+            let dx:Double = mode == 1 ? 60 : -60
+            precondition(PageRules.back(mode:mode,atStart:true,dx:dx,dy:4))
+            precondition(!PageRules.back(mode:mode,atStart:false,dx:dx,dy:4))
+            precondition(!PageRules.back(mode:mode,atStart:true,dx:-dx,dy:4))
+            precondition(!PageRules.back(mode:mode,atStart:true,dx:dx,dy:100))
+        }
         precondition(PageRules.turn(mode:1,dx:-40,dy:3))
         precondition(PageRules.turn(mode:2,dx:40,dy:3))
         precondition(PageRules.turn(mode:0,dx:0,dy:-40))
@@ -341,6 +348,11 @@ enum PageRules {
     }
     static func progress(_ x:Double,mode:Int) -> Double {
         max(0,min(1,mode == 2 ? 1-x : x))
+    }
+    static func back(mode:Int,atStart:Bool,dx:Double,dy:Double) -> Bool {
+        guard atStart else { return false }
+        if mode == 0 { return previous(atStart:true,dx:dx,dy:dy) }
+        return turn(mode:mode,dx:-dx,dy:dy)
     }
     static func turn(mode:Int,dx:Double,dy:Double) -> Bool {
         if mode == 0 { return dy < -26 && -dy > abs(dx) }

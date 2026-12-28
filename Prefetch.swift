@@ -52,11 +52,13 @@ actor PageBytes {
     }
     func clear() {
         generation += 1
+        Artwork.opening.removeAllObjects()
         ram.removeAllObjects()
         credits.removeAll()
         for file in files() { try? fs.removeItem(at:file.0) }
     }
     func releaseMemory() {
+        Artwork.opening.removeAllObjects()
         generation += 1
         ram.removeAllObjects()
         credits.removeAll()
@@ -155,6 +157,18 @@ actor PageBytes {
             } else {
                 _ = try? await PageBytes.shared.get(first.url,wifiOnly:wifi)
             }
+        }
+        // Decode the first visible frame before the reader reaches the divider.
+        for leaf in pages.prefix(3) {
+            guard !Task.isCancelled,id == choice.id,owner == api.owner,!Privacy.isOn,
+                  !wifi || Shelf.shared.wireless else { return }
+            if pages.count > 1, UserDefaults.standard.bool(forKey:"hideCredits"),
+               await PageBytes.credit(leaf,wifiOnly:wifi) { continue }
+            if let image = try? await Artwork.image(leaf.url,width:2000,wifiOnly:wifi),
+               !Task.isCancelled,id == choice.id,owner == api.owner,!Privacy.isOn {
+                Artwork.opening.setObject(image,forKey:leaf.url as NSURL,cost:Int(image.size.width*image.size.height*4))
+            }
+            break
         }
         for leaf in pages.dropFirst() {
             guard !Task.isCancelled, id == choice.id, owner == api.owner, !Privacy.isOn,

@@ -2,6 +2,12 @@ import SwiftUI
 import ImageIO
 
 enum Artwork {
+    static let opening:NSCache<NSURL,UIImage> = {
+        let cache = NSCache<NSURL,UIImage>()
+        cache.countLimit = 3
+        cache.totalCostLimit = 32*1024*1024
+        return cache
+    }()
     static let http:URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.httpMaximumConnectionsPerHost = 4
@@ -10,10 +16,10 @@ enum Artwork {
         c.httpCookieStorage = nil
         return URLSession(configuration:c)
     }()
-    static func image(_ url:URL, width:CGFloat,coverOnline:Bool? = nil) async throws -> UIImage {
+    static func image(_ url:URL, width:CGFloat,coverOnline:Bool? = nil,wifiOnly:Bool = false) async throws -> UIImage {
         let bytes:Data
         if let coverOnline { bytes = try await CoverCache.shared.get(url,online:coverOnline) }
-        else { bytes = try await PageBytes.shared.get(url) }
+        else { bytes = try await PageBytes.shared.get(url,wifiOnly:wifiOnly) }
         try Task.checkCancellation()
         guard let source = CGImageSourceCreateWithData(bytes as CFData,nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
@@ -68,8 +74,13 @@ private final class LeafView:UIView {
         guard let source else { return }
         let width = resolution
         retry.isHidden = true
-        spinner.startAnimating()
         work?.cancel()
+        if !Privacy.isOn,let image = Artwork.opening.object(forKey:source as NSURL) {
+            picture.image = image
+            spinner.stopAnimating()
+            return
+        }
+        spinner.startAnimating()
         work = Task { [weak self] in
             let result:UIImage?
             do { result = try await Artwork.image(source,width:width) }
@@ -90,7 +101,8 @@ private final class LeafView:UIView {
         }
     }
     func position(_ visible:CGRect) {
-        picture.frame = bounds
+        if picture.frame != bounds { picture.frame = bounds }
+        if picture.image != nil { return }
         let box = frame.intersection(visible)
         let y = box.isNull ? bounds.midY : box.midY-frame.minY
         spinner.center = CGPoint(x:bounds.midX,y:y)
@@ -163,6 +175,7 @@ struct PageCanvas:UIViewRepresentable {
     let gap:CGFloat
     let divider:ChapterBreak?
     let tapEdges:Bool
+    let allowDown:Bool
     let revision:Int
     let changed:(Spot,Bool)->Void
     let reachedEnd:()->Void
@@ -235,7 +248,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     }
     required init?(coder:NSCoder) { fatalError() }
     @objc private func backSwipe() {
-        if let first = boxes.first, abs(bounds.minX-first.minX) <= 1, active[0]?.picture.image != nil {
+        if model.allowDown,let first = boxes.first, abs(bounds.minX-first.minX) <= 1, active[0]?.picture.image != nil {
             model.previous()
         }
     }
@@ -263,13 +276,6 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
             setContentOffset(CGPoint(x:max(0,min(x,contentSize.width-bounds.width)),y:0),animated:true)
         }
     }
-    func scrollViewDidScroll(_ scrollView:UIScrollView) {
-        // Avoid exposing the paper colour or rebounding underneath the divider.
-        guard beganOnCard,!layingOut,!card.isHidden else { return }
-        if model.mode == 0 && bounds.minY > card.frame.minY { contentOffset.y = card.frame.minY }
-        if model.mode == 1 && bounds.minX > card.frame.minX { contentOffset.x = card.frame.minX }
-        if model.mode == 2 && bounds.minX < 0 { contentOffset.x = 0 }
-    }
     func scrollViewWillBeginDragging(_ scrollView:UIScrollView) {
         beganOnCard = onCard
         guard let first = boxes.first else { beganAtStart = false; return }
@@ -278,7 +284,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         defer { beganAtStart = false }
         let drag = panGestureRecognizer.translation(in:self)
-        if model.mode == 0,lastReady == true,PageRules.previous(atStart:beganAtStart,dx:Double(drag.x),dy:Double(drag.y)) {
+        if PageRules.back(mode:model.mode,atStart:beganAtStart,dx:Double(drag.x),dy:Double(drag.y)) {
             model.previous()
             return
         }
@@ -293,9 +299,17 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         return CGPoint(x:last.minX,y:max(0,last.maxY-bounds.height))
     }
     func scrollViewWillEndDragging(_ scrollView:UIScrollView,withVelocity velocity:CGPoint,targetContentOffset:UnsafeMutablePointer<CGPoint>) {
-        guard model.mode == 0,!card.isHidden,!beganOnCard else { return }
+        guard model.mode == 0,!card.isHidden else { return }
+        if beganOnCard {
+            if velocity.y >= 0 && bounds.minY >= card.frame.minY-1 {
+                targetContentOffset.pointee.y = card.frame.minY
+            }
+            return
+        }
         let end = endOfPages.y
-        if targetContentOffset.pointee.y > end && (velocity.y > 0.12 || bounds.minY > end+36) {
+        if bounds.minY < end-1 {
+            targetContentOffset.pointee.y = min(end,targetContentOffset.pointee.y)
+        } else if targetContentOffset.pointee.y > end && (velocity.y > 0.12 || bounds.minY > end+36) {
             targetContentOffset.pointee.y = card.frame.minY
         }
     }
@@ -414,10 +428,11 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
                 addSubview(v)
                 v.fetch()
             }
-            if vertical || active[id]?.picture.frame == .zero { active[id]?.position(bounds) }
+            if active[id]?.picture.frame == .zero || (vertical && active[id]?.picture.image == nil) { active[id]?.position(bounds) }
         }
         // A partial horizontal swipe can reverse direction. Only commit settled pages.
         if !vertical && (inMotion || (!onCard && abs(bounds.midX-boxes[i].midX) > 1)) { return }
+        if vertical && inMotion && lastReady != nil && last.page == model.leaves[i].page && lastReady == (active[i]?.picture.image != nil) { return }
         let progress = vertical ? max(0,min(1,(bounds.minY-boxes[i].minY)/boxes[i].height)) : 0
         let ready = active[i]?.picture.image != nil
         if !sentEnd, let final = boxes.last, active[boxes.count-1]?.picture.image != nil,
