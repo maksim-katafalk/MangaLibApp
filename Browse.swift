@@ -3,7 +3,7 @@ import Network
 
 enum Accent {
     static let standard = 3
-    static let colors:[Color] = [.white,.mint,.cyan,.orange,.pink,.purple,.green,.yellow]
+    static let colors = LivePalette.colors
     static let names = ["Белый","Мятный","Голубой","Оранжевый","Розовый","Фиолетовый","Зелёный","Жёлтый"]
     static func fill(_ i:Int) -> Color { colors.indices.contains(i) ? colors[i] : colors[standard] }
     static func color(_ index:Int) -> Color {
@@ -24,7 +24,7 @@ enum Accent {
 
 @main struct MangaLibApp:App {
     @UIApplicationDelegateAdaptor(LifeCycle.self) private var lifecycle
-    @StateObject private var service = Service()
+    @StateObject private var service = Service.main
     @AppStorage("accent") private var accent = Accent.standard
     @AppStorage("theme") private var theme = 2
     private var scheme:ColorScheme? {
@@ -41,6 +41,25 @@ struct Home:View {
     @EnvironmentObject var api:Service
     @Environment(\.scenePhase) var phase
     @AppStorage("privateReading") var incognito = false
+    @AppStorage("hideIsland") private var hideIsland = false
+    @AppStorage("accent") private var accent = Accent.standard
+    @AppStorage("manualOnly") private var manualOnly = false
+    @ObservedObject private var shortcuts = QuickRouter.shared
+    @State private var stackID = [0,0,0,0,0]
+    private func handleShortcut() {
+        guard phase == .active, let action = shortcuts.pending else { return }
+        shortcuts.pending = nil
+        let target:Int
+        switch action {
+        case .downloads: showDownloads = true; return
+        case .search: target = 4
+        case .library: target = 1
+        case .history: target = 2
+        }
+        showDownloads = false
+        stackID[target] += 1
+        selection = target
+    }
     @State private var started = false
     @State private var selection = 0
     @State private var stopJob:UUID?
@@ -50,9 +69,10 @@ struct Home:View {
         DownloadQueue.shared.wake(api)
         guard Privacy.autoSync, OfflineSync.shared.entries.contains(where:{$0.owner == api.owner}) else { return }
         if api.user != nil { Task { await OfflineSync.shared.drain(api) } }
-        else if api.hasLogin && !api.busy { api.perform { try await api.restore() } }
+        else if !api.restoring { api.requestProfile() }
     }
     func refresh() {
+        guard api.online == true else { LifeCycle.plan(); return }
         resumePending()
         SyncStore.shared.run(api)
         LifeCycle.plan()
@@ -63,41 +83,21 @@ struct Home:View {
     var body:some View {
         TabView(selection:$selection) {
             Tab("Главная",systemImage:"house",value:0) { NavigationStack { Discover() } }
-            Tab("Библиотека",systemImage:"books.vertical",value:1) { NavigationStack { LibraryView() } }
-            Tab("История",systemImage:"clock",value:2) { NavigationStack { HistoryView() } }
+            Tab("Библиотека",systemImage:"books.vertical",value:1) { NavigationStack { LibraryView() }.id(stackID[1]) }
+            Tab("История",systemImage:"clock",value:2) { NavigationStack { HistoryView() }.id(stackID[2]) }
             Tab("Настройки",systemImage:"gearshape",value:3) { NavigationStack { SettingsView() } }
-            Tab("Поиск",systemImage:"magnifyingglass",value:4,role:.search) { CatalogSearch() }
+            Tab("Поиск",systemImage:"magnifyingglass",value:4,role:.search) { CatalogSearch().id(stackID[4]) }
         }
         .onAppear {
             guard !started else { return }
             started = true
             EventLog.shared.write(.app,"Запуск приложения")
-            if api.hasLogin {
-                api.perform {
-                    do { try await api.restore() }
-                    catch { api.warning = api.explain(error) }
-                }
-            }
-            refresh()
+            api.watchNetwork()
         }
-        .task {
-            let connectivity = AsyncStream<(Bool,Bool)> { stream in
-                let monitor = NWPathMonitor()
-                monitor.pathUpdateHandler = { path in stream.yield((path.status == .satisfied,path.usesInterfaceType(.wifi))) }
-                stream.onTermination = { _ in monitor.cancel() }
-                monitor.start(queue:DispatchQueue(label:"MangaLib.Network"))
-            }
-            for await (available,wifi) in connectivity {
-                let recovered = api.online == false && available
-                api.online = available
-                Shelf.shared.wireless = available && wifi
-                if recovered { SyncStore.shared.run(api) }
-                if recovered && api.hasLogin && !api.busy {
-                    api.perform {
-                        do { try await api.restore() } catch { api.warning = api.explain(error) }
-                    }
-                }
-                if available { resumePending() } else { Shelf.shared.schedule() }
+        .onChange(of:shortcuts.pending,initial:true) { _,_ in handleShortcut() }
+        .onChange(of:api.online) { old,now in
+            if now == true {
+                if old == nil { refresh() } else { resumePending() }
             }
         }
         .task {
@@ -110,7 +110,12 @@ struct Home:View {
             if [1,2,3].contains(old) { SyncStore.shared.run(api) }
         }
         .onChange(of:phase) { _,state in
-            if state == .active { refresh() }
+            if state == .active {
+                handleShortcut()
+                api.unlockIfNeeded()
+                if api.online == false || api.connectionError != nil { api.retryConnection() }
+                refresh()
+            }
             if state == .background { Shelf.shared.schedule(); LifeCycle.plan() }
         }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
@@ -118,10 +123,20 @@ struct Home:View {
         }
         .onChange(of:api.user) { _,_ in DownloadQueue.shared.wake(api) }
         .onChange(of:api.owner) { _,_ in
+            LifeCycle.planStats()
             SyncStore.shared.stop()
             SyncStore.shared.run(api)
         }
+        .onChange(of:hideIsland) { _,_ in
+            IslandController.shared.show(nil)
+            IslandController.shared.foreground()
+        }
+        .onChange(of:accent) { _,_ in IslandController.shared.iconChanged() }
+        .onChange(of:manualOnly) { _,manual in
+            if manual { OfflineSync.shared.forget(api.owner) } else { resumePending() }
+        }
         .onChange(of:incognito) { _,on in
+            if on { ChapterTest.cancel() }
             if on { SyncStore.shared.stop() } else { SyncStore.shared.run(api) }
             DownloadQueue.shared.wake(api)
             LifeCycle.plan()
@@ -155,20 +170,20 @@ struct SignIn:View {
     @State private var flow:Login?
     var body:some View {
         Button {
-            if api.hasLogin { api.perform { try await api.restore() } }
+            if api.hasLogin { api.retryConnection() }
             else { flow = Login() }
         } label: {
             let title = Label(api.hasLogin ? "Повторить подключение" : "Войти через LibSocial",systemImage:"person.crop.circle")
             if card {
                 VStack(alignment:.leading,spacing:9) {
-                    if api.busy { ProgressView() } else { title.font(.headline).foregroundStyle(.tint) }
-                    Text(api.warning ?? "Войдите, чтобы синхронизировать библиотеку и прогресс с сайтом.")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    if api.busy || api.restoring { ProgressView("Обновляем профиль…") } else { title.font(.headline).foregroundStyle(.tint) }
+                    if !api.hasLogin { Text("Войдите, чтобы синхронизировать библиотеку и прогресс с сайтом.")
+                        .font(.subheadline).foregroundStyle(.secondary) }
                 }.multilineTextAlignment(.leading).frame(maxWidth:.infinity,alignment:.leading)
                 .padding().background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:18))
                 .contentShape(Rectangle())
             } else { title }
-        }.disabled(api.busy)
+        }.disabled(api.busy || api.restoring)
         .sheet(item:$flow) { pending in
             NavigationStack {
                 LoginPage(flow:pending) { result in
@@ -244,24 +259,23 @@ struct Discover:View {
         return (try? JSONDecoder().decode([Int:[Book]].self,from:data)) ?? [:]
     }()
     @State private var failed = [Int:String]()
+    @State private var attempted = -1
+    @State private var checking = false
     private var notice:String? {
         if api.online == false { return ConnectionNotice.offline }
-        return failed.keys.sorted().first.flatMap { failed[$0] } ?? (api.hasLogin && api.user == nil ? api.warning : nil)
+        guard attempted == api.network.revision else { return nil }
+        return failed.keys.sorted().first.flatMap { failed[$0] } ?? (api.hasLogin && api.user == nil ? api.connectionError : nil)
     }
     private func retryAll() {
-        revision += 1
+        checking = true
         refreshVisit()
-        if api.hasLogin && !api.busy {
-            api.perform {
-                do { try await api.restore() } catch { api.warning = api.explain(error) }
-            }
-        }
+        api.retryConnection()
     }
-    private func reloadShelf(_ i:Int) async {
-        guard api.online != false else { return }
+    private func reloadShelf(_ i:Int,ticket:Int) async {
+        guard api.network.accepts(ticket) else { return }
         do {
             let row = try await api.feed(i)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, api.network.accepts(ticket) else { return }
             guard !row.isEmpty else { throw Problem("Не удалось обновить подборки MangaLib.") }
             shelves[i] = row
             failed[i] = nil
@@ -269,8 +283,21 @@ struct Discover:View {
                 UserDefaults.standard.set(data,forKey:"home.public.v1")
             }
         } catch {
-            if !Task.isCancelled { failed[i] = api.explain(error) }
+            if !Task.isCancelled && api.network.accepts(ticket) { failed[i] = api.explain(error) }
         }
+    }
+    private func reloadHome() async {
+        let ticket = api.network.revision
+        attempted = ticket
+        failed.removeAll()
+        guard api.network.accepts(ticket) else { checking = false; return }
+        checking = true
+        async let top:Void = reloadShelf(0,ticket:ticket)
+        async let latest:Void = reloadShelf(1,ticket:ticket)
+        async let updates:Void = reloadShelf(2,ticket:ticket)
+        async let popular:Void = reloadShelf(3,ticket:ticket)
+        _ = await (top,latest,updates,popular)
+        if ticket == api.network.revision && !Task.isCancelled { checking = false }
     }
     private var warningCard:some View {
         VStack(alignment:.leading,spacing:10) {
@@ -278,20 +305,21 @@ struct Discover:View {
                 .font(.headline)
             if !shelves.isEmpty { Text("Показаны последние доступные подборки.").font(.subheadline).foregroundStyle(.secondary) }
             HStack {
-                Button("Повторить",action:retryAll).buttonStyle(.bordered)
+                Button(action:retryAll) { Label("Повторить",systemImage:"arrow.clockwise") }.buttonStyle(.bordered)
+                if checking { ProgressView().controlSize(.small) }
                 NavigationLink { OfflineView() } label: { Label("Загрузки",systemImage:"arrow.down.circle") }
             }
         }.frame(maxWidth:.infinity,alignment:.leading).padding()
          .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:18)).padding(.horizontal)
     }
     @State private var recent:Visit?
-    @State private var revision = 0
     let headings = ["Топ месяца","Новинки","Свежие главы","Популярное"]
     func refreshVisit() { recent = incognito ? nil : Visit.list(api.owner).first }
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:25) {
                 if notice != nil { warningCard }
+                else if checking && !shelves.isEmpty { ProgressView("Обновляем подборки…").padding(.horizontal) }
                 if api.user == nil && (!api.hasLogin || notice == nil) {
                     SignIn(card:true).buttonStyle(.plain).padding(.horizontal)
                 }
@@ -324,13 +352,13 @@ struct Discover:View {
                        }
                       }
                     }
-                    .task(id:revision) { await reloadShelf(i) }
                 }
             }.padding(.vertical,14)
         }.background(Color(uiColor:.systemBackground)).navigationTitle("Главная")
         .refreshable { retryAll() }
-        .onChange(of:api.online) { old,now in
-            if old == false && now == true { revision += 1 }
+        .task(id:api.network.revision) { await reloadHome() }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
+            if !failed.isEmpty && !checking { retryAll() }
         }
         .onReceive(NotificationCenter.default.publisher(for:.cloudApplied)) { _ in refreshVisit() }
         .onAppear { refreshVisit() }.onChange(of:api.user) { _,_ in refreshVisit() }

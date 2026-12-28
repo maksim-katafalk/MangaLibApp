@@ -133,9 +133,14 @@ struct Spot: Equatable,Codable {
         return try? JSONDecoder().decode(Self.self,from:data)
     }
 }
+enum ReaderEdges {
+    static func step(_ x:Double) -> Int { x < 0.25 ? -1 : (x > 0.75 ? 1 : 0) }
+}
+
 #if READER_TESTS
 @main enum ReaderChecks {
     static func main() {
+        precondition([0.0,0.24,0.25,0.5,0.75,0.76,1].map(ReaderEdges.step) == [-1,-1,0,0,0,1,1])
         let v = Edition.parse([["number":"7.5","volume":"1","item_number":9,"branches":[["id":123,"branch_id":5],["id":124,"branch_id":6]]],
                                ["number":"9","volume":"1","item_number":11,"branches":[["id":125,"branch_id":6],["id":126,"branch_id":5]]],
                                ["number":"10","volume":"1","item_number":12,"branches":[["id":127]]]])

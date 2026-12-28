@@ -204,11 +204,15 @@ struct InsightsView:View {
         .onAppear { today = Date(); log = ReadingMeter.read(api.owner) }
         .onChange(of:api.user) { _,_ in log = ReadingMeter.read(api.owner) }
         .onChange(of:privacy) { _,_ in log = ReadingMeter.read(api.owner) }
-        .confirmationDialog("Удалить статистику на этом устройстве за все годы?",isPresented:$confirm,titleVisibility:.visible) {
+        .onReceive(NotificationCenter.default.publisher(for:.cloudApplied)) { _ in log = ReadingMeter.read(api.owner) }
+        .alert("Очистить локальную статистику?",isPresented:$confirm) {
+            Button("Отмена",role:.cancel) {}
             Button("Удалить",role:.destructive) {
                 do { try ReadingMeter.clear(api.owner); log = ActivityData(); selectedDay = nil }
                 catch { self.error = true }
             }
+        } message: {
+            Text("Будут удалены данные за все годы на этом устройстве. При синхронизации они могут вернуться из облака. История и закладки сохранятся.")
         }.alert("Не удалось очистить статистику",isPresented:$error) { Button("Закрыть") {} }
     }
 }

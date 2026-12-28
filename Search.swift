@@ -99,6 +99,12 @@ struct CatalogSearch:View {
             }
         }
         .background(Color(uiColor:.systemBackground).ignoresSafeArea())
+        .onChange(of:api.network.revision) { _,_ in
+            if api.online == true {
+                if errorText != nil || loading { retry += 1 }
+                pageFailure = false
+            }
+        }
         .task(id:SearchTaskID(key:request,retry:retry)) { await search(request) }
         .sheet(isPresented:$filtering) { FilterSheet(draft:filters) { filters = $0 } }
         .onAppear { if request.empty { focused = true } }

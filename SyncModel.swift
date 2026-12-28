@@ -1,5 +1,12 @@
 import Foundation
 
+enum StatsSchedule {
+    static let period:TimeInterval = 24 * 3600
+    static func due(last:Double,now:Double) -> Bool {
+        last <= 0 || last > now || now-last >= period
+    }
+}
+
 struct CloudSnapshot:Codable,Equatable {
     var schema = 1
     let owner:Int
@@ -128,6 +135,10 @@ extension Notification.Name {
 #if SYNC_TESTS
 @main enum SyncChecks {
     static func main() throws {
+        precondition(StatsSchedule.due(last:0,now:123))
+        precondition(!StatsSchedule.due(last:123,now:123+86399))
+        precondition(StatsSchedule.due(last:123,now:123+86400))
+        precondition(StatsSchedule.due(last:123,now:120))
         let uid = 42,device = UUID().uuidString
         let stats = ReadingArchive(owner:uid,data:ActivityData(),origin:device)
         let book = Book(["media":["slug_url":"1-title","name":"Title"]])!

@@ -103,8 +103,12 @@ struct IconPicker:View {
         }
         return Image(systemName:"app.fill")
     }
+    private var restriction:String? {
+        guard #available(iOS 26.1, *) else { return "В этой сборке смена иконки доступна начиная с iOS 26.1." }
+        return UIApplication.shared.supportsAlternateIcons ? nil : "Для этой установки iOS не разрешает смену иконки."
+    }
     func change(_ key:String) {
-        guard key != active,!changing else { return }
+        guard restriction == nil,key != active,!changing else { return }
         guard UIApplication.shared.supportsAlternateIcons else { EventLog.shared.write(.app,"Замена иконки недоступна",failed:true); error = true; return }
         changing = true
         UIApplication.shared.setAlternateIconName(key == "Icon" ? nil : key) { problem in
@@ -123,6 +127,7 @@ struct IconPicker:View {
     }
     var body:some View {
         List {
+            Section {
             ForEach(palettes.indices,id:\.self) { i in
                 let entry = palettes[i]
                 Button { change(entry.name) } label: {
@@ -134,8 +139,9 @@ struct IconPicker:View {
                         Spacer()
                         if entry.name == active { Image(systemName:"checkmark.circle.fill").font(.title2).foregroundStyle(.tint) }
                     }.frame(minHeight:68).contentShape(Rectangle())
-                }.disabled(changing).accessibilityAddTraits(active == entry.name ? .isSelected : [])
+                }.disabled(changing || restriction != nil).accessibilityAddTraits(active == entry.name ? .isSelected : [])
             }
+            } footer: { if let restriction { Text(restriction) } }
         }.navigationTitle("Иконка приложения").navigationBarTitleDisplayMode(.inline)
         .onChange(of:phase) { _,state in if state == .active && !changing { active = ChosenIcon.name } }
         .alert("Не удалось сменить иконку",isPresented:$error) { Button("Закрыть") {} } message: { Text("Проверьте, сохранил ли установщик дополнительные иконки при подписи.") }

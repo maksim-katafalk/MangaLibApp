@@ -85,6 +85,7 @@ private struct SyncFolder:Sendable {
     func resetTarget(_ uid:Int) {
         try? FileManager.default.removeItem(at:baseURL(uid))
         defaults.removeObject(forKey:Self.key(uid)+"last")
+        defaults.removeObject(forKey:Self.key(uid)+"statsLast")
         versions = []
         status = ""
     }
@@ -107,6 +108,7 @@ private struct SyncFolder:Sendable {
                 guard uid == api.owner,!Privacy.isOn,!Task.isCancelled else { return }
                 resetTarget(uid)
                 defaults.set(client,forKey:k+"client")
+                LifeCycle.planStats()
                 try await exchange(api,uid:uid,restore:nil)
             } catch { failure(error) }
         }
@@ -133,11 +135,24 @@ private struct SyncFolder:Sendable {
                 busy = false
                 if queued { queued = false; run(api) }
             }
-            do { try await exchange(api,uid:uid,restore:restore) }
+            do { try await exchange(api,uid:uid,restore:restore,automatic:automatic) }
             catch { failure(error) }
         }
     }
-    private func exchange(_ api:Service,uid:Int,restore:String?) async throws {
+    func daily(_ api:Service) async -> Bool {
+        let id = api.owner, k = Self.key(id)
+        guard !Privacy.isOn,api.online != false,!reading,!busy,!Task.isCancelled,
+              defaults.integer(forKey:"lastAccount") == id,
+              defaults.bool(forKey:k+"enabled"), !defaults.bool(forKey:k+"folder"),
+              GoogleClient.validated(defaults.string(forKey:k+"client")) != nil else { return false }
+        let last = defaults.double(forKey:k+"statsLast")
+        guard StatsSchedule.due(last:last,now:Date().timeIntervalSince1970) else { return true }
+        run(api)
+        guard busy,let job = active else { return false }
+        await withTaskCancellationHandler(operation:{ await job.value },onCancel:{ job.cancel() })
+        return !Task.isCancelled && defaults.double(forKey:k+"statsLast") != last
+    }
+    private func exchange(_ api:Service,uid:Int,restore:String?,automatic:Bool = false) async throws {
         let k = Self.key(uid),device = origin
         func check() throws {
             guard api.owner == uid, !Task.isCancelled, !Privacy.isOn, !reading,
@@ -178,6 +193,16 @@ private struct SyncFolder:Sendable {
             if restore != nil { merged = remote; merged.reset = UUID() }
             else { merged = try local.combined(with:remote,base:base,origin:device) }
         }
+        let drive = !defaults.bool(forKey:k+"folder")
+        let includeStats = !drive || !automatic || restore != nil || base == nil || remote == nil ||
+            remote?.reset != base?.reset || StatsSchedule.due(last:defaults.double(forKey:k+"statsLast"),now:Date().timeIntervalSince1970)
+        // The file is shared by all settings. Between daily merges neither side
+        // should overwrite the other's reading counters.
+        var onDevice = merged
+        if !includeStats, let remote {
+            merged.stats = remote.stats
+            onDevice.stats = local.stats
+        }
         let encoder = JSONEncoder()
         let result = try encoder.encode(merged)
         _ = try CloudSnapshot.decode(result,owner:uid,origin:device)
@@ -197,21 +222,27 @@ private struct SyncFolder:Sendable {
             queued = true
             throw Problem("Данные изменились во время обмена. Повторяем…")
         }
-        if merged != local { try merged.apply(over:local,origin:device,replace:replacing) }
+        if onDevice != local { try onDevice.apply(over:local,origin:device,replace:replacing) }
         var url = baseURL(uid)
         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
         try result.write(to:url,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
         var flags = URLResourceValues()
         flags.isExcludedFromBackup = true
         try? url.setResourceValues(flags)
-        if !names.contains(today) {
+        if includeStats && !names.contains(today) {
             try check()
             try await files.write(result,name:today)
             try check()
             versions.insert(today,at:0)
         }
-        defaults.set(Date().timeIntervalSince1970,forKey:k+"last")
-        status = restore == nil ? "Данные синхронизированы" : "Версия восстановлена"
+        try check()
+        let now = Date().timeIntervalSince1970
+        defaults.set(now,forKey:k+"last")
+        if drive && includeStats {
+            defaults.set(now,forKey:k+"statsLast")
+            LifeCycle.planStats()
+        }
+        status = restore != nil ? "Версия восстановлена" : includeStats ? "Данные синхронизированы" : "История и настройки синхронизированы"
         EventLog.shared.write(.sync,"Обмен с хранилищем завершён")
     }
 }

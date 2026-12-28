@@ -49,9 +49,35 @@ struct OfflineView:View {
     @AppStorage("privateReading") var incognito = false
     @ObservedObject var batches = DownloadQueue.shared
     @State private var selected:SavedChapter?
+    @AppStorage("downloads.order") private var order = 0
+    @AppStorage("downloads.bookOrder") private var bookOrder = 3
+    private var sorting:Binding<Int> { slug == nil ? $order : $bookOrder }
+    private var sortMenu:some View {
+        Menu {
+            Picker("Порядок глав",selection:sorting) {
+                Text("Сначала новые загрузки").tag(0)
+                Text("Сначала старые загрузки").tag(1)
+                if slug == nil { Text("По названию").tag(2) }
+                Text("По возрастанию глав").tag(3)
+                Text("По убыванию глав").tag(4)
+                if slug == nil { Text("Сначала незавершённые").tag(5) }
+            }.pickerStyle(.inline)
+        } label: { Label("Сортировка",systemImage:"arrow.up.arrow.down") }
+    }
     var chapters:[SavedChapter] {
         let current = shelf.items.filter{$0.owner == api.owner && (slug == nil || ($0.book.id == slug && $0.complete))}
-        return slug == nil ? current : current.sorted{$0.edition.order < $1.edition.order}
+        let mode = sorting.wrappedValue
+        switch mode {
+        case 1:return Array(current.reversed())
+        case 2,3,4:
+            return current.sorted { a,b in
+                if mode == 2 && a.book.title != b.book.title { return a.book.title.localizedStandardCompare(b.book.title) == .orderedAscending }
+                if a.edition.order == b.edition.order { return a.book.title.localizedStandardCompare(b.book.title) == .orderedAscending }
+                return mode == 4 ? a.edition.order > b.edition.order : a.edition.order < b.edition.order
+            }
+        case 5:return current.sorted { !$0.complete && $1.complete }
+        default:return current
+        }
     }
     private var hasQueue:Bool { slug == nil && batches.batches.contains{$0.owner == api.owner} }
     private func chapterRow(_ chapter:SavedChapter) -> some View {
@@ -121,6 +147,7 @@ struct OfflineView:View {
                 }
                 if !list.isEmpty || hasQueue {
                     Menu {
+                        if list.count > 1 { sortMenu; Divider() }
                         Button("Удалить все",systemImage:"trash.fill",role:.destructive) { ask(ids,all:true) }
                     } label: { Image(systemName:"ellipsis") }.accessibilityLabel("Управление загрузками")
                 }
@@ -175,7 +202,6 @@ struct SettingsView:View {
     @AppStorage("searchColumns") var columns = 3
     @AppStorage("chapterStyle") var chapterStyle = 0
     var chosen:Color { Accent.color(accent) }
-    @AppStorage("manualOnly") var manualOnly = false
     @AppStorage("reader.mode") var mode = 0
     @AppStorage("theme") var theme = 2
     @AppStorage("hideCredits") var hideCredits = false
@@ -198,12 +224,15 @@ struct SettingsView:View {
                     }
                 }
                 WebLink("Изменить аватар",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/settings/info/avatar")!,symbol:"person.crop.square")
-                WebLink("Редактировать профиль",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/settings/info")!,symbol:"person.crop.circle.badge.pencil")
+                WebLink("Редактировать профиль",destination:URL(string:"https://mangalib.org/ru/user/\(uid)/settings/info")!,symbol:"pencil.circle")
 
-                Button("Обновить профиль",systemImage:"arrow.clockwise") { api.perform { try await api.restore() } }.disabled(api.busy)
+                Button(api.restoring ? "Обновляем профиль…" : "Обновить профиль",systemImage:"arrow.clockwise") { api.retryConnection() }.disabled(api.busy || api.restoring)
             } else { SignIn() }
             NavigationLink { InsightsView() } label: { Label("Статистика чтения",systemImage:"chart.bar.fill").foregroundStyle(chosen) }
-            if let warning = api.warning { Text(warning).font(.footnote).foregroundStyle(.orange) }
+            if api.hasLogin, let warning = api.online == false ? ConnectionNotice.offline : api.connectionError {
+                Label(warning,systemImage:api.online == false ? "wifi.slash" : "exclamationmark.triangle").font(.footnote).foregroundStyle(.secondary)
+            }
+            if let warning = api.warning { Text(warning).font(.footnote).foregroundStyle(.secondary) }
             if api.hasLogin { Button("Выйти",systemImage:"rectangle.portrait.and.arrow.right",role:.destructive) { confirmLogout = true }.tint(.red).disabled(api.busy) }
         }
     }
@@ -232,14 +261,14 @@ struct SettingsView:View {
             NavigationLink { IconPicker() } label: { Label("Иконка приложения",systemImage:"app.dashed").foregroundStyle(chosen) }
             NavigationLink { LayoutOptions() } label: {
                 HStack {
-                    Label("Отображение поиска",systemImage:"magnifyingglass").foregroundStyle(Color.primary)
+                    Label { Text("Отображение поиска").foregroundStyle(Color.primary) } icon: { Image(systemName:"magnifyingglass").foregroundStyle(chosen) }
                     Spacer(minLength:6)
                     Text(rows ? "Список" : "\(columns) столбца").foregroundStyle(chosen)
                 }.foregroundStyle(chosen)
             }
             NavigationLink { LayoutOptions(chapters:true) } label: {
                 HStack {
-                    Label("Список глав",systemImage:"list.bullet").foregroundStyle(Color.primary)
+                    Label { Text("Список глав").foregroundStyle(Color.primary) } icon: { Image(systemName:"list.bullet").foregroundStyle(chosen) }
                     Spacer(minLength:6)
                     Text(ChapterPreview.names[min(max(0,chapterStyle),2)]).foregroundStyle(chosen)
                 }.foregroundStyle(chosen)
@@ -253,14 +282,9 @@ struct SettingsView:View {
             Text("Скрывает историю, приостанавливает статистику и сохранение прогресса. Новые загрузки, уведомления и дисковый кеш страниц отключены.")
         }
         Section {
-            Toggle("Автосинхронизация",isOn:Binding(get:{!incognito && !manualOnly},set:{ manualOnly = !$0 })).disabled(incognito)
-        } footer: {
-            Text("Отправляет позицию на MangaLib после паузы в чтении. Для новой закладки один раз выберите папку в читалке.")
-        }
-        Section {
             NavigationLink { ReadingLayoutOptions() } label: {
                 HStack {
-                    Label("Режим чтения",systemImage:"book.pages")
+                    Label { Text("Режим чтения").foregroundStyle(Color.primary) } icon: { Image(systemName:"book.pages").foregroundStyle(chosen) }
                     Spacer(minLength:8)
                     Text(ReadingLayoutOptions.name(mode)).foregroundStyle(chosen)
                 }
@@ -288,7 +312,7 @@ struct SettingsView:View {
             account
             Section {
                 NavigationLink { SyncPanel(owner:api.owner).id(api.owner) } label: {
-                    Label("Синхронизация",systemImage:"arrow.triangle.2.circlepath.icloud")
+                    Label("Синхронизация",systemImage:"arrow.triangle.2.circlepath.icloud").foregroundStyle(chosen)
                 }
             }
             interface
@@ -296,32 +320,26 @@ struct SettingsView:View {
             Section {
                 Toggle("Новые главы",isOn:permission($chapters)).disabled(incognito)
                 Toggle("Завершение всей загрузки",isOn:permission($files)).disabled(incognito)
-                NavigationLink { IslandOptions() } label: {
-                    HStack {
-                        Label("Dynamic Island",systemImage:"iphone.gen3")
-                        Spacer()
-                        Text(incognito ? "Пауза" : hideIsland ? "Выкл." : "Вкл.").foregroundStyle(.secondary)
-                    }
-                }
+                Toggle("Dynamic Island и Live Activities",isOn:Binding(get:{!hideIsland},set:{ hideIsland = !$0 })).disabled(incognito)
                 NavigationLink { Watchlist() } label: { Label("Отслеживаемые",systemImage:"bell").foregroundStyle(chosen) }
             } header: { Text("Уведомления") } footer: {
-                Text("Уведомление приходит после загрузки всей группы. На экране блокировки может быть видно название тайтла. Колокольчик в карточке включает отслеживание новых глав на этом устройстве.")
+                Text("Колокольчик в карточке тайтла включает отслеживание новых глав. О загрузках приходит одно уведомление на всю группу. Live Activities показывают название и прогресс на экране блокировки и в Dynamic Island.")
             }
             Section {
                 if !incognito { LabeledContent("Тайтлов в истории",value:String(Visit.list(api.owner).count)) }
                 NavigationLink { OfflineView() } label: { Label("Загрузки",systemImage:"arrow.down.circle").foregroundStyle(chosen) }
-                NavigationLink { DownloadSettings() } label: { Label("Настройки загрузок",systemImage:"slider.horizontal.3") }
+                NavigationLink { DownloadSettings() } label: { Label("Настройки загрузок",systemImage:"slider.horizontal.3").foregroundStyle(chosen) }
                 Button("Очистить кеш · \(ByteCountFormatter.string(fromByteCount:Int64(cache),countStyle:.file))") {
                     Task { await PageBytes.shared.clear(); cache = await PageBytes.shared.size() }
                 }
             } header: { Text("На устройстве") } footer: { Text("Очистка кеша сохраняет скачанные главы.") }
             Section {
-                NavigationLink { LogView() } label: { Label("Журнал событий",systemImage:"doc.text.magnifyingglass") }
-            } footer: { Text(EventLog.version).frame(maxWidth:.infinity,alignment:.center).padding(.top,6) }
+                NavigationLink { LogView() } label: { Label("Журнал событий",systemImage:"doc.text.magnifyingglass").foregroundStyle(chosen) }
+            } footer: { VersionFooter() }
         }.toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
 
+        .tint(chosen)
         .navigationTitle("Настройки").task { cache = await PageBytes.shared.size() }
-        .onChange(of:manualOnly) { _,manual in if manual { OfflineSync.shared.forget(api.owner) } }
         .alert("Выйти из аккаунта?",isPresented:$confirmLogout) {
             Button("Отмена",role:.cancel) {}
             Button("Выйти",role:.destructive) { api.logout() }

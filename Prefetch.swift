@@ -5,7 +5,11 @@ import CryptoKit
 actor PageBytes {
     static let shared = PageBytes()
     private let ram = NSCache<NSURL,NSData>()
-    private var pending:[URL:Task<Data,Error>] = [:]
+    private var pending:[URL:(id:UUID,task:Task<Data,Error>)] = [:]
+    func interruptPending() {
+        for entry in pending.values { entry.task.cancel() }
+        pending.removeAll()
+    }
     private let folder = URL.cachesDirectory.appendingPathComponent("Reader",isDirectory:true)
     private let fs = FileManager.default
     private var bytesSinceTrim = 0
@@ -49,7 +53,7 @@ actor PageBytes {
     func get(_ url:URL,wifiOnly:Bool = false) async throws -> Data {
         if url.isFileURL { return try Data(contentsOf:url,options:.mappedIfSafe) }
         if let data = ram.object(forKey:url as NSURL) { return data as Data }
-        if let task = pending[url] { return try await task.value }
+        if let task = pending[url]?.task { return try await task.value }
         let epoch = generation
         let retain = !Privacy.isOn && Leaf.location(url.absoluteString) != nil
         let path = cacheFile(url)
@@ -67,8 +71,9 @@ actor PageBytes {
                   CGImageSourceGetCount(image) > 0 else { throw Problem("Нет изображения.") }
             return bytes
         }
-        pending[url] = task
-        defer { pending[url] = nil }
+        let token = UUID()
+        pending[url] = (token,task)
+        defer { if pending[url]?.id == token { pending[url] = nil } }
         let bytes = try await task.value
         if epoch == generation {
             ram.setObject(bytes as NSData,forKey:url as NSURL,cost:bytes.count)

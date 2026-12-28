@@ -12,6 +12,8 @@ struct SyncPanel:View {
     @AppStorage private var linked:String
     @AppStorage private var label:String
     @AppStorage private var last:Double
+    @AppStorage private var statsLast:Double
+    @AppStorage("manualOnly") private var manualOnly = false
     @AppStorage("google.client.override") private var customClient = ""
     @State private var draft = ""
     @State private var showSetup = false
@@ -46,6 +48,7 @@ struct SyncPanel:View {
         _folder = AppStorage(wrappedValue:false,key+"folder")
         _linked = AppStorage(wrappedValue:"",key+"client")
         _label = AppStorage(wrappedValue:"",key+"label")
+        _statsLast = AppStorage(wrappedValue:0.0,key+"statsLast")
         _last = AppStorage(wrappedValue:0.0,key+"last")
     }
     private func pick(_ url:URL) throws {
@@ -142,10 +145,22 @@ struct SyncPanel:View {
     }
     private var saved:some View {
         List {
-            ForEach(availableVersions,id:\.self) { name in
-                Button { candidate = name } label: {
-                    Label(title(name),systemImage:"clock.arrow.circlepath")
-                }.disabled(store.busy || privacy)
+            if !availableVersions.isEmpty {
+                Section {
+                    ForEach(availableVersions,id:\.self) { name in
+                        Button { candidate = name } label: {
+                            HStack {
+                                Label(title(name),systemImage:"clock.arrow.circlepath")
+                                Spacer()
+                                Image(systemName:"arrow.uturn.backward").foregroundStyle(.secondary)
+                            }.contentShape(Rectangle())
+                        }.disabled(store.busy || privacy || api.owner != owner)
+                    }
+                } footer: {
+                    if store.busy { ProgressView("Обмен данными…") }
+                    else if store.displayedOwner == owner && !store.status.isEmpty && !store.status.contains("синхронизированы") { Text(store.status) }
+                    else { Text("Выберите дату, чтобы восстановить копию. Сначала приложение сохранит текущие данные.") }
+                }
             }
         }
         .overlay {
@@ -159,9 +174,6 @@ struct SyncPanel:View {
             Button("Восстановить",role:.destructive) { store.run(api,restore:name,automatic:false) }
         } message: { name in
             Text("\(title(name))\nТекущие данные сохранятся отдельной копией. Настройки, история и статистика заменятся на подключённых устройствах. Неотправленные позиции сбросятся. Закладки на сайте сохранятся.")
-        }
-        .safeAreaInset(edge:.bottom) {
-            if store.displayedOwner == owner && !store.status.isEmpty { Text(store.status).font(.footnote).padding().frame(maxWidth:.infinity).background(.bar) }
         }
     }
     var body:some View {
@@ -185,7 +197,20 @@ struct SyncPanel:View {
                     Text("Войдите на всех устройствах в один аккаунт Google и используйте один профиль MangaLib. История, настройки и статистика станут общими.")
                 }
             }.disabled(store.busy || privacy)
+            Section {
+                Toggle("Автосинхронизация прогресса",isOn:Binding(get:{!manualOnly},set:{manualOnly = !$0}))
+            } header: { Text("MangaLib") } footer: {
+                Text("После паузы в чтении отправляет позицию в закладки на сайте. Для новой закладки выберите папку в читалке. Работает независимо от Google Drive.")
+            }.disabled(privacy)
             if enabled && !privacy {
+                if !folder && connected {
+                    Section {
+                        LabeledContent("Статистика чтения",value:"Раз в 24 часа")
+                        if statsLast > 0 { LabeledContent("Последний обмен",value:Date(timeIntervalSince1970:statsLast).formatted(date:.abbreviated,time:.shortened)) }
+                    } header: { Text("Google Drive") } footer: {
+                        Text("История и настройки обновляются чаще. Если iOS отложит фоновый обмен статистикой, он пройдёт при следующем открытии. Кнопка ниже отправляет всё сразу.")
+                    }
+                }
                 Section {
                     NavigationLink { saved } label: {
                         HStack {
@@ -195,7 +220,7 @@ struct SyncPanel:View {
                         }
                     }.disabled(store.busy)
                 } footer: {
-                    Text("Копия создаётся при первом успешном обмене за день, чтобы можно было вернуться назад.")
+                    Text("Копия создаётся при первом полном обмене за день. Из неё можно восстановить историю, настройки и статистику.")
                 }
                 if connected || (store.displayedOwner == owner && (store.busy || !store.status.isEmpty)) {
                     Section {
@@ -214,8 +239,8 @@ struct SyncPanel:View {
             }
         }.navigationTitle("Синхронизация").navigationBarTitleDisplayMode(.inline)
         .toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
-        .onChange(of:folder) { _,_ in store.resetTarget(owner); store.run(api) }
-        .onChange(of:enabled) { _,on in if on { store.run(api) } else { store.stop() } }
+        .onChange(of:folder) { _,_ in store.resetTarget(owner); LifeCycle.planStats(); store.run(api) }
+        .onChange(of:enabled) { _,on in LifeCycle.planStats(); if on { store.run(api) } else { store.stop() } }
         .onAppear { if enabled && connected { store.run(api) } }
         .sheet(isPresented:$showSetup,onDismiss:{
             if let client = pendingClient {

@@ -26,14 +26,19 @@ enum Artwork {
 }
 struct BookCover: View {
     let url:URL?
+    @EnvironmentObject private var api:Service
+    private struct CoverKey:Hashable { let url:URL?; let revision:Int }
+    @State private var displayed:URL?
     @State private var image:UIImage?
     var body:some View {
         Group {
             if let image { Image(uiImage:image).resizable().scaledToFill() }
             else { Color.gray.opacity(0.18).overlay(Image(systemName:"book")) }
-        }.task(id:url) {
-            image = nil
-            if let url { image = try? await Artwork.image(url,width:300) }
+        }.task(id:CoverKey(url:url,revision:api.network.revision)) {
+            if displayed != url { displayed = url; image = nil }
+            guard image == nil, let url, api.online != false || url.isFileURL else { return }
+            let value = try? await Artwork.image(url,width:300)
+            if !Task.isCancelled && displayed == url { image = value }
         }
     }
 }
@@ -95,6 +100,10 @@ struct PageCanvas:UIViewRepresentable {
     let mode:Int
     let start:Spot
     let jump:Int
+    let background:UIColor
+    let gap:CGFloat
+    let tapEdges:Bool
+    let revision:Int
     let changed:(Spot,Bool)->Void
     let reachedEnd:()->Void
     let tap:()->Void
@@ -102,9 +111,12 @@ struct PageCanvas:UIViewRepresentable {
     func makeUIView(context:Context) -> PageStrip { PageStrip(self) }
     func updateUIView(_ ui:PageStrip,context:Context) {
         let moved = ui.model.jump != jump
-        let resized = ui.model.leaves.map(\.id) != leaves.map(\.id)
+        let retry = ui.model.revision != revision && revision > 0
+        let resized = ui.model.gap != gap || ui.model.leaves.map(\.id) != leaves.map(\.id)
         ui.model = self
+        ui.backgroundColor = background
         if resized { ui.rebuild() }
+        else if retry { ui.retryMissing() }
         if moved { ui.move(start) }
     }
     static func dismantleUIView(_ ui:PageStrip,coordinator:()) { ui.clear() }
@@ -123,7 +135,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         model = input
         last = input.start
         super.init(frame:.zero)
-        backgroundColor = .systemBackground
+        backgroundColor = input.background
         contentInsetAdjustmentBehavior = .never
         showsHorizontalScrollIndicator = false
         showsVerticalScrollIndicator = false
@@ -135,7 +147,23 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         addGestureRecognizer(gesture)
     }
     required init?(coder:NSCoder) { fatalError() }
-    @objc private func tapped(_ gesture: UITapGestureRecognizer) { if !(hitTest(gesture.location(in:self), with:nil) is UIControl) { model.tap() } }
+    func retryMissing() {
+        for page in active.values where page.picture.image == nil && page.source?.isFileURL == false { page.fetch() }
+    }
+    @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+        let pt = gesture.location(in:self)
+        guard !(hitTest(pt,with:nil) is UIControl),bounds.width > 0 else { return }
+        let edge = ReaderEdges.step(Double((pt.x-bounds.minX)/bounds.width))
+        guard model.tapEdges,edge != 0 else { model.tap(); return }
+        if model.mode == 0 {
+            let y = bounds.minY + CGFloat(edge)*bounds.height*0.86
+            setContentOffset(CGPoint(x:0,y:max(0,min(y,contentSize.height-bounds.height))),animated:true)
+        } else {
+            // Physical left/right coordinates already follow the RTL layout.
+            let x = ((bounds.minX/bounds.width).rounded()+CGFloat(edge))*bounds.width
+            setContentOffset(CGPoint(x:max(0,min(x,contentSize.width-bounds.width)),y:0),animated:true)
+        }
+    }
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         guard lastReady == true, let end = model.leaves.last,
               active[model.leaves.count-1]?.picture.image != nil,
@@ -180,14 +208,14 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
                 let slot = model.mode == 2 ? model.leaves.count-1-index : index
                 let x = vertical ? 0 : CGFloat(slot)*size.width
                 let frame = CGRect(x:x,y:y,width:size.width,height:h)
-                if vertical { y += h }
+                if vertical { y += h + (index+1 < model.leaves.count ? model.gap : 0) }
                 return frame
             }
             contentSize = CGSize(width:vertical ? size.width : size.width*CGFloat(boxes.count),height:vertical ? max(y,size.height) : size.height)
             move(last)
         }
         let point = CGPoint(x:bounds.midX,y:vertical ? max(0,bounds.minY)+1 : bounds.midY)
-        guard let i = boxes.firstIndex(where:{$0.contains(point)}) else { return }
+        guard let i = boxes.firstIndex(where:{vertical ? $0.maxY > point.y : $0.contains(point)}) else { return }
         let visible = boxes.indices.filter{boxes[$0].intersects(bounds)}
         let ahead = visible.last ?? i
         let keep = Set(visible + [i,i-1,ahead+1,ahead+2]).filter{boxes.indices.contains($0)}

@@ -265,7 +265,7 @@ struct Contents:View {
         .listRowSeparator(card ? .hidden : .visible)
         .swipeActions(edge:.trailing,allowsFullSwipe:false) {
             if !incognito && shelf.entry(api.owner,e) == nil && !queue.waiting(api.owner,book.id).contains(e.id) {
-                Button("Скачать",systemImage:"arrow.down.circle") { download(e) }.tint(.indigo)
+                Button("Скачать",systemImage:"arrow.down.circle") { download(e) }.tint(Accent.color(accent))
             }
         }
     }
@@ -307,6 +307,9 @@ struct Contents:View {
                     } label: { Image(systemName:"ellipsis.circle") }
                 }
             }
+        }
+        .onChange(of:api.network.revision) { _,_ in
+            if api.online == true && reading == nil && (problem != nil || localOnly || loading) { version += 1 }
         }
         .task(id:"\(version).\(api.user ?? 0)") {
             let ticket = "\(version).\(api.user ?? 0)"
@@ -363,7 +366,24 @@ struct Reader:View {
     @State private var spot = Spot(0,1)
     @State private var lastRead:Spot?
     @State private var ready = false
+    @AppStorage("reader.background") private var paper = 0
+    @AppStorage("reader.gap") private var gap = 0
+    @AppStorage("reader.tapEdges") private var edges = false
+    @AppStorage("reader.counter") private var counter = false
+    @AppStorage("reader.awake") private var awake = false
+    @AppStorage("reader.startHidden") private var startHidden = false
+    @State private var priorIdle:Bool?
+    @State private var preferences = false
     @State private var bars = true
+    private func keepAwake(_ on:Bool) {
+        if on {
+            if priorIdle == nil { priorIdle = UIApplication.shared.isIdleTimerDisabled }
+            UIApplication.shared.isIdleTimerDisabled = true
+        } else if let priorIdle {
+            UIApplication.shared.isIdleTimerDisabled = priorIdle
+            self.priorIdle = nil
+        }
+    }
     @State private var jump = 0
     @State private var confirm = false
     @State private var requestTarget:Edition?
@@ -473,9 +493,11 @@ struct Reader:View {
     }
     var body:some View {
         ZStack {
-            Color(uiColor:.systemBackground).ignoresSafeArea()
+            Color(uiColor:leaves.isEmpty ? .systemBackground : PaperColor.resolve(paper)).ignoresSafeArea()
             if let e = edition, !leaves.isEmpty, !checkingFirst {
-                PageCanvas(leaves:visible,mode:mode,start:spot,jump:jump,changed:change,reachedEnd:{reachedEnd(e)},tap:{bars.toggle()},next:{
+                PageCanvas(leaves:visible,mode:mode,start:spot,jump:jump,
+                           background:PaperColor.resolve(paper),gap:mode == 0 ? CGFloat(min(16,max(0,gap))) : 0,
+                           tapEdges:edges,revision:api.online == true ? api.network.revision : 0,changed:change,reachedEnd:{reachedEnd(e)},tap:{bars.toggle()},next:{
                     if !noAdvance, edition?.id == e.id, requestTarget == nil, let next = e.neighbor(1,in:list) { navigate(next) }
                 })
                 .id("\(e.id)-\(mode)").ignoresSafeArea()
@@ -489,8 +511,25 @@ struct Reader:View {
             }
             if bars || leaves.isEmpty { controls }
         }
-        .statusBarHidden(!bars)
-        .onAppear { SyncStore.shared.reading = true; alive = true; if edition == nil { owner = api.owner; open(start.edition,start.spot) } }
+        .overlay(alignment:.bottom) {
+            if counter && !bars && !leaves.isEmpty {
+                Text("\(spot.page) / \(leaves.last?.page ?? leaves.count)")
+                    .font(.caption.monospacedDigit().bold()).foregroundStyle(.white)
+                    .padding(.horizontal,12).padding(.vertical,6).background(.black.opacity(0.7),in:Capsule())
+                    .padding(.bottom,8).allowsHitTesting(false)
+            }
+        }
+        .sheet(isPresented:$preferences) {
+            NavigationStack {
+                ReadingLayoutOptions().toolbar { ToolbarItem(placement:.confirmationAction) { Button("Готово") { preferences = false } } }
+            }
+        }
+        .onChange(of:awake) { _,on in keepAwake(on && phase == .active) }
+        .onChange(of:api.network.revision) { _,_ in
+            if api.online == true, !offline, leaves.isEmpty, !loading, let e = edition { open(e,spot.item == e.id ? spot : nil) }
+        }
+        .statusBarHidden(!bars && !leaves.isEmpty)
+        .onAppear { SyncStore.shared.reading = true; alive = true; keepAwake(awake && phase == .active); if edition == nil { bars = !startHidden; owner = api.owner; open(start.edition,start.spot) } }
         .onReceive(Shelf.shared.$wireless.removeDuplicates()) { canPrefetch = $0 }
         .task(id:"\(startedReading ?? -1).\(incognito).\(noPrefetch).\(phase == .active).\(wifiOnly && !canPrefetch).\(api.owner)",priority:.utility) {
             guard !offline, !incognito, !noPrefetch, phase == .active, !wifiOnly || canPrefetch,
@@ -533,10 +572,12 @@ struct Reader:View {
             }
         }
         .onChange(of:phase) { _,state in
+            keepAwake(awake && state == .active)
             if state != .active { meter.stop(); persist() }
             else if ready && !incognito && owner == api.owner { meter.observe(owner,book.id,spot) }
         }
         .onDisappear {
+            keepAwake(false)
             meter.stop()
             alive = false
             fetch?.cancel()
@@ -565,6 +606,7 @@ struct Reader:View {
             }
             Spacer()
             Menu {
+                Button("Параметры чтения",systemImage:"slider.horizontal.3") { preferences = true }
                 Picker("Чтение",selection:$mode) {
                     Text("Лента").tag(0)
                     Text("Слева направо").tag(1)

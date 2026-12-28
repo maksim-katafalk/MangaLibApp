@@ -24,8 +24,26 @@ enum Notices {
 
 final class LifeCycle:NSObject,UIApplicationDelegate,UNUserNotificationCenterDelegate {
     static let refreshID = "io.github.maksim-katafalk.MangaLibApp.updates"
+    static let statsID = "io.github.maksim-katafalk.MangaLibApp.statistics"
+    static func planStats() {
+        let defaults = UserDefaults.standard
+        let key = SyncStore.key(defaults.integer(forKey:"lastAccount"))
+        let scheduler = BGTaskScheduler.shared
+        guard !Privacy.isOn, defaults.bool(forKey:key+"enabled"), !defaults.bool(forKey:key+"folder"),
+              GoogleClient.validated(defaults.string(forKey:key+"client")) != nil else {
+            scheduler.cancel(taskRequestWithIdentifier:statsID)
+            return
+        }
+        let last = defaults.double(forKey:key+"statsLast")
+        let now = Date().timeIntervalSince1970
+        let request = BGAppRefreshTaskRequest(identifier:statsID)
+        request.earliestBeginDate = Date(timeIntervalSince1970:StatsSchedule.due(last:last,now:now) ? now+900 : last+StatsSchedule.period)
+        do { try scheduler.submit(request) }
+        catch { EventLog.shared.write(.sync,"Фоновый обмен со статистикой не запланирован",error:error) }
+    }
     static var finish:[String:()->Void] = [:]
     static func plan() {
+        planStats()
         let scheduler = BGTaskScheduler.shared
         scheduler.cancel(taskRequestWithIdentifier:refreshID)
         guard !Privacy.isOn, UserDefaults.standard.bool(forKey:"chapterAlerts") else { return }
@@ -40,6 +58,18 @@ final class LifeCycle:NSObject,UIApplicationDelegate,UNUserNotificationCenterDel
                 Self.plan()
                 await Following.shared.check()
                 task.setTaskCompleted(success:!Task.isCancelled)
+            }
+            task.expirationHandler = { job.cancel() }
+        }
+        BGTaskScheduler.shared.register(forTaskWithIdentifier:Self.statsID,using:.main) { task in
+            let job = Task { @MainActor in
+                var ok = false
+                if UIApplication.shared.isProtectedDataAvailable && !Task.isCancelled {
+                    Service.main.unlockIfNeeded()
+                    ok = await SyncStore.shared.daily(Service.main)
+                }
+                Self.planStats()
+                task.setTaskCompleted(success:ok && !Task.isCancelled)
             }
             task.expirationHandler = { job.cancel() }
         }

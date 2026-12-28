@@ -2,6 +2,9 @@ import SwiftUI
 import ActivityKit
 import UIKit
 
+enum LivePalette {
+    static let colors:[Color] = [.white,.mint,.cyan,.orange,.pink,.purple,.green,.yellow]
+}
 struct DownloadActivity:ActivityAttributes {
     struct ContentState:Codable,Hashable {
         let job:UUID
@@ -10,6 +13,11 @@ struct DownloadActivity:ActivityAttributes {
         let done:Int
         let total:Int
         var icon:String? = nil
+        var accentIndex:Int? = nil
+        var accent:Color {
+            let i = accentIndex ?? 3
+            return LivePalette.colors.indices.contains(i) ? LivePalette.colors[i] : .orange
+        }
     }
     static let sampleID = UUID(uuidString:"64429971-5AFB-4F60-9F17-87B217BA374A")!
     let batch:UUID
@@ -29,12 +37,13 @@ private struct Brand:View {
 }
 private struct ProgressRing:View {
     let percent:Int
+    var color:Color
     var stop = false
     var body:some View {
         ZStack {
             Circle().inset(by:stop ? 2 : 1.25).stroke(Color.white.opacity(0.26),lineWidth:stop ? 4 : 2.5)
             Circle().inset(by:stop ? 2 : 1.25).trim(from:0,to:CGFloat(percent)/100)
-                .stroke(.white,style:StrokeStyle(lineWidth:stop ? 4 : 2.5,lineCap:.round))
+                .stroke(color,style:StrokeStyle(lineWidth:stop ? 4 : 2.5,lineCap:.round))
                 .rotationEffect(.degrees(-90))
             if stop { RoundedRectangle(cornerRadius:3).fill(.white).frame(width:13,height:13) }
         }.frame(width:stop ? 36 : 20,height:stop ? 36 : 20)
@@ -53,10 +62,10 @@ private struct TransferSummary:View {
                     .font(.caption).foregroundStyle(.white.opacity(0.72)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
             }.frame(maxWidth:.infinity,alignment:.leading)
             if info.job == DownloadActivity.sampleID {
-                ProgressRing(percent:info.percent).frame(width:36,height:36)
+                ProgressRing(percent:info.percent,color:info.accent).frame(width:36,height:36)
             } else {
             Link(destination:URL(string:"mangalibapp://stop/\(info.job.uuidString)")!) {
-                ProgressRing(percent:info.percent,stop:true).frame(width:44,height:44)
+                ProgressRing(percent:info.percent,color:info.accent,stop:true).frame(width:44,height:44)
             }.accessibilityLabel("Подтвердить остановку в MangaLib")
             }
         }.frame(minHeight:44,alignment:.center).foregroundStyle(.white)
@@ -71,7 +80,7 @@ struct MangaLibProgress:Widget {
         ActivityConfiguration(for:DownloadActivity.self) { context in
             VStack(spacing:10) {
                 TransferSummary(info:context.state)
-                ProgressView(value:Double(context.state.percent),total:100).tint(.orange)
+                ProgressView(value:Double(context.state.percent),total:100).tint(context.state.accent)
             }.padding(16).activityBackgroundTint(.black.opacity(0.88)).activitySystemActionForegroundColor(.white)
                 .widgetURL(destination)
         } dynamicIsland: { context in
@@ -80,9 +89,9 @@ struct MangaLibProgress:Widget {
                     TransferSummary(info:context.state).frame(maxWidth:.infinity).padding(.horizontal,6).padding(.bottom,12)
                 }
             } compactLeading: { Brand(size:20,icon:context.state.icon).frame(width:24,height:24) }
-              compactTrailing: { ProgressRing(percent:context.state.percent).frame(width:24,height:24) }
-              minimal: { ProgressRing(percent:context.state.percent) }
-              .widgetURL(destination).keylineTint(.orange)
+              compactTrailing: { ProgressRing(percent:context.state.percent,color:context.state.accent).frame(width:24,height:24) }
+              minimal: { ProgressRing(percent:context.state.percent,color:context.state.accent) }
+              .widgetURL(destination).keylineTint(context.state.accent)
         }
     }
 }
@@ -109,6 +118,7 @@ struct MangaLibProgress:Widget {
     private var target:State? {
         guard enabled, var value = wanted ?? sample else { return nil }
         value.icon = ChosenIcon.name
+        value.accentIndex = UserDefaults.standard.object(forKey:"accent") as? Int ?? Accent.standard
         return value
     }
     func iconChanged() { schedule() }
@@ -271,42 +281,4 @@ struct MangaLibProgress:Widget {
     }
 }
 
-struct IslandOptions:View {
-    @ObservedObject private var controller = IslandController.shared
-    @AppStorage("hideIsland") private var hidden = false
-    @AppStorage("privateReading") private var privacy = false
-    @AppStorage("accent") private var accent = Accent.standard
-    @Environment(\.scenePhase) private var phase
-    var body:some View {
-        List {
-            Section {
-                Toggle("Показывать загрузки",isOn:Binding(get:{!hidden},set:{ value in
-                    hidden = !value
-                    controller.show(nil)
-                    controller.foreground()
-                    controller.inspect()
-                })).disabled(privacy)
-            } footer: {
-                Text("Название и прогресс появятся на экране блокировки и на поддерживаемых iPhone в Dynamic Island. Начните загрузку в открытом приложении.")
-            }
-            Section {
-                Label(controller.status,systemImage:controller.problem ? "exclamationmark.triangle.fill" : "info.circle")
-                    .foregroundStyle(controller.problem ? Color.orange : Color.primary)
-                    .font(.subheadline)
-                Button {
-                    if controller.testing { controller.stopTest() } else { controller.beginTest() }
-                } label: {
-                    Label(controller.testing ? "Завершить проверку" : "Проверить на 30 секунд",systemImage:controller.testing ? "stop.circle" : "play.circle")
-                }.disabled(hidden || privacy || controller.activeJob)
-                Button("Настройки iOS",systemImage:"gear") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) }
-            } header: { Text("Проверка") } footer: {
-                Text(controller.activeJob ? "Проверка доступна после завершения загрузки." : "Для теста не требуется скачивать главы. После запуска сверните приложение. При ошибке откройте журнал внизу настроек.")
-            }
-        }
-        .navigationTitle("Dynamic Island").navigationBarTitleDisplayMode(.inline)
-        .toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
-        .onAppear { controller.inspect() }
-        .onChange(of:phase) { _,state in if state == .active && !controller.testing { controller.inspect() } }
-    }
-}
 #endif

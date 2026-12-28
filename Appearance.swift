@@ -128,6 +128,55 @@ struct ChapterPreview:View {
     }
 }
 
+enum PaperColor {
+    static func resolve(_ index:Int) -> UIColor {
+        switch index {
+        case 1:return .black
+        case 2:return UIColor(white:0.16,alpha:1)
+        case 3:return .white
+        default:return .systemBackground
+        }
+    }
+}
+
+private struct ReaderPreferences:View {
+    @AppStorage("reader.background") private var paper = 0
+    @AppStorage("reader.gap") private var gap = 0
+    @AppStorage("reader.tapEdges") private var edges = false
+    @AppStorage("reader.counter") private var counter = false
+    @AppStorage("reader.awake") private var awake = false
+    @AppStorage("reader.startHidden") private var startHidden = false
+    @AppStorage("reader.mode") private var mode = 0
+    var body:some View {
+        Section("Страницы") {
+            Picker("Цвет фона",selection:$paper) {
+                Text("Как в приложении").tag(0)
+                Text("Чёрный").tag(1)
+                Text("Графитовый").tag(2)
+                Text("Белый").tag(3)
+            }
+            if mode == 0 {
+                Picker("Промежуток",selection:$gap) {
+                    Text("Без отступа").tag(0)
+                    ForEach([4,8,16],id:\.self) { value in Text("\(value) пт").tag(value) }
+                }
+            }
+            Toggle("Счётчик страниц",isOn:$counter)
+            Toggle("Скрывать панели при открытии",isOn:$startHidden)
+        }
+        Section {
+            Toggle("Листать касанием по краям",isOn:$edges)
+        } footer: {
+            Text("Нажмите в центре, чтобы показать панели. Для перехода вперёд коснитесь " + (mode == 2 ? "левого" : "правого") + " края экрана.")
+        }
+        Section {
+            Toggle("Не гасить экран",isOn:$awake)
+        } footer: {
+            Text("Пока глава открыта, экран не блокируется автоматически. Это увеличивает расход заряда.")
+        }
+    }
+}
+
 struct ReadingLayoutOptions:View {
     @AppStorage("reader.mode") private var mode = 0
     @AppStorage("reader.noPrefetch") private var noPrefetch = false
@@ -182,6 +231,7 @@ struct ReadingLayoutOptions:View {
                 let stack = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing:20)) : AnyLayout(HStackLayout(alignment:.top,spacing:6))
                 stack { ForEach(0..<3,id:\.self) { i in choice(i) } }.padding(.vertical,10)
             } header: { Text("Направление чтения") } footer: { Text(caption) }
+            ReaderPreferences()
             Section {
                 Toggle("Переход к следующей главе",isOn:Binding(get:{!noAdvance},set:{noAdvance = !$0}))
             } footer: {

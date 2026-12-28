@@ -69,7 +69,86 @@ struct LibraryView:View {
     @AppStorage("library.rows") private var rows = false
     @AppStorage("library.sort") private var sort = 0
     @AppStorage("privateReading") private var privacy = false
+    @AppStorage("accent") private var accent = Accent.standard
     @State private var downloaded = false
+    @State private var filtering = false
+    @State private var onlyLocal = false
+    @State private var onlyPinned = false
+    @State private var progress = 0
+    @State private var query = ""
+    @State private var pinBooks = [Book]()
+    @State private var scanning = false
+    private var term:String { query.trimmingCharacters(in:.whitespacesAndNewlines) }
+    private var filtered:Bool { filter != 0 || onlyLocal || onlyPinned || progress != 0 || !term.isEmpty }
+    private var scanKey:String { "\(api.owner).\(api.folder).\(api.network.revision).\(filtered).\(downloaded).\(api.restoring).\(filtering)" }
+    private func reset() {
+        filter = 0
+        onlyLocal = false
+        onlyPinned = false
+        progress = 0
+        query = ""
+        finish()
+    }
+    private var filters:some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Название тайтла",text:$query).autocorrectionDisabled()
+                    Picker("Подборка",selection:$filter) {
+                        Text("Все").tag(0)
+                        Text("Отслеживаемые").tag(1)
+                        Text("С новыми главами").tag(2)
+                        Text("Закреплённые").tag(3)
+                        Text("Начатые").tag(4)
+                    }.onChange(of:filter) { _,value in
+                        if value == 4 { progress = 0 }
+                        if value == 3 { onlyPinned = false }
+                    }
+                    if filter != 4 {
+                        Picker("Чтение",selection:$progress) {
+                            Text("Любое").tag(0)
+                            Text("Начатые").tag(1)
+                            Text("Не начаты").tag(2)
+                        }
+                    }
+                    if !downloaded { Toggle("Есть скачанные главы",isOn:$onlyLocal) }
+                    if filter != 3 { Toggle("Только закреплённые",isOn:$onlyPinned) }
+                } footer: { Text("Условия применяются вместе в выбранной папке. Удерживайте обложку в библиотеке, чтобы закрепить тайтл сверху.") }
+                Button("Сбросить фильтры") { reset() }.disabled(!filtered)
+            }.toggleStyle(ContrastToggle(color:Accent.fill(accent),white:accent == 0))
+            .navigationTitle("Фильтры").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Готово") { filtering = false } } }
+        }.presentationDetents([.medium,.large])
+    }
+    private func savePins(_ known:[Book]) {
+        let defaults = UserDefaults.standard
+        defaults.set(pins.sorted(),forKey:pinKey)
+        var seen = Set<String>()
+        pinBooks = (known + pinBooks).filter { pins.contains($0.id) && seen.insert($0.id).inserted }
+        if let bytes = try? JSONEncoder().encode(pinBooks) { defaults.set(bytes,forKey:pinKey+".books") }
+    }
+    private func togglePin(_ book:Book) {
+        guard !privacy else { return }
+        if !pins.insert(book.id).inserted { pins.remove(book.id) }
+        savePins([book])
+    }
+    private func scan() async {
+        guard !downloaded,!filtering,filtered,!api.busy,!api.restoring,api.more,api.user != nil,api.online == true else { return }
+        let ticket = scanKey
+        scanning = true
+        defer { scanning = false }
+        do {
+            while api.more && !api.busy && ticket == scanKey {
+                try Task.checkCancellation()
+                let n = api.books.count
+                try await api.load(api.folder,append:true)
+                if n == api.books.count { break }
+                try await Task.sleep(for:.milliseconds(200))
+            }
+        } catch {
+            if !Task.isCancelled && ticket == scanKey && !(error is CancellationError) { api.connectionError = api.explain(error) }
+        }
+    }
     @AppStorage("library.filter") private var filter = 0
     @State private var editing = false
     @State private var selection = Set<String>()
@@ -84,20 +163,29 @@ struct LibraryView:View {
     private var available:[SavedChapter] { shelf.items.filter{$0.owner == api.owner && $0.complete} }
     private func localState() {
         pins = Set(UserDefaults.standard.stringArray(forKey:pinKey) ?? [])
+        let bytes = UserDefaults.standard.data(forKey:pinKey+".books") ?? Data()
+        pinBooks = ((try? JSONDecoder().decode([Book].self,from:bytes)) ?? []).filter { pins.contains($0.id) }
         lastOpened = privacy ? [:] : Dictionary(Visit.list(api.owner).map{($0.id,$0.date)},uniquingKeysWith:max)
     }
     private func finish() { selection.removeAll(); editing = false }
     private func visible(_ files:[SavedChapter],_ counts:[String:Int]) -> [Book] {
         var seen = Set<String>()
         var books = downloaded ? files.map(\.book) : api.books
-        if !downloaded && api.folder == 0 { books += tracked.map(\.book) + files.map(\.book) }
+        if !downloaded && api.folder == 0 { books += tracked.map(\.book) + files.map(\.book) + pinBooks }
+        let local = Set(files.map { $0.book.id })
+        let q = term
         books = books.filter { b in
             guard seen.insert(b.id).inserted else { return false }
+            if onlyLocal && !local.contains(b.id) { return false }
+            if onlyPinned && !pins.contains(b.id) { return false }
+            if !q.isEmpty && !b.title.localizedStandardContains(q) { return false }
+            let started = lastOpened[b.id] != nil || (b.page ?? 0) > 0
+            if filter != 4 && ((progress == 1 && !started) || (progress == 2 && started)) { return false }
             switch filter {
             case 1:return counts[b.id] != nil
             case 2:return (counts[b.id] ?? 0) > 0
             case 3:return pins.contains(b.id)
-            case 4:return lastOpened[b.id] != nil || (b.page ?? 0) > 0
+            case 4:return started
             default:return true
             }
         }
@@ -118,12 +206,15 @@ struct LibraryView:View {
         else { selected = book }
     }
     private func refresh() async {
-        if api.user != nil && !downloaded && !api.busy {
+        if api.user != nil && !downloaded && !api.busy && !api.restoring && !scanning {
             api.busy = true
-            do { try await api.reload() } catch { api.warning = api.explain(error) }
+            let ticket = api.network.revision
+            do { try await api.reload() } catch {
+                if api.network.accepts(ticket) && !Task.isCancelled && !(error is CancellationError) { api.connectionError = api.explain(error) }
+            }
             api.busy = false
         }
-        if !downloaded { await following.check(manual:true) }
+        if !downloaded && api.online == true { await following.check(manual:true) }
         localState()
     }
     private var options:some View {
@@ -141,15 +232,6 @@ struct LibraryView:View {
                     Text("По числу новых глав").tag(3)
                 }.pickerStyle(.inline)
             } label: { Label("Сортировка",systemImage:"arrow.up.arrow.down") }
-            Menu {
-                Picker("Фильтр",selection:$filter) {
-                    Text("Все").tag(0)
-                    Text("Отслеживаемые").tag(1)
-                    Text("С новыми главами").tag(2)
-                    Text("Закреплённые").tag(3)
-                    Text("Начатые").tag(4)
-                }.pickerStyle(.inline)
-            } label: { Label("Фильтр",systemImage:"line.3.horizontal.decrease") }
             Button("Обновить",systemImage:"arrow.clockwise") { Task { await refresh() } }.disabled(api.busy)
         } label: { Image(systemName:"ellipsis") }.accessibilityLabel("Вид и сортировка")
     }
@@ -164,9 +246,9 @@ struct LibraryView:View {
             Menu {
                 Button(unpin ? "Открепить" : "Закрепить",systemImage:unpin ? "pin.slash" : "pin") {
                     if unpin { pins.subtract(selection) } else { pins.formUnion(selection) }
-                    UserDefaults.standard.set(Array(pins),forKey:pinKey)
+                    savePins(books)
                     finish()
-                }
+                }.disabled(privacy)
                 Button("Обновления просмотрены",systemImage:"checkmark") {
                     following.acknowledge(api.owner,selection); finish()
                 }.disabled(privacy)
@@ -185,20 +267,23 @@ struct LibraryView:View {
                         Button(api.folders[key] ?? "") { api.perform { try await api.load(key) } }
                     }
                 } label: { Label(api.folders[api.folder] ?? "Все папки",systemImage:"folder") }
-                    .disabled(api.busy || editing).lineLimit(1)
+                    .disabled(api.busy || editing || api.restoring || scanning).lineLimit(1)
             }
             Spacer()
             NavigationLink { OfflineView() } label: {
                 Label("Загрузки · \(total)",systemImage:"arrow.down.circle.fill")
             }
         }.font(.subheadline.weight(.semibold)).frame(minHeight:38)
-        if filter != 0 {
-            Button { filter = 0; finish() } label: {
-                Label(["Все","Отслеживаемые","С новыми главами","Закреплённые","Начатые"][filter],systemImage:"xmark.circle.fill")
+        if filtered {
+            HStack {
+                Button { reset() } label: { Label("Сбросить фильтры",systemImage:"xmark.circle.fill") }.disabled(editing)
+                if scanning { ProgressView().controlSize(.small) }
             }.font(.caption.bold()).buttonStyle(.bordered)
         }
         if !downloaded {
-            if api.user == nil && !api.busy { SignIn().buttonStyle(.bordered) }
+            if api.online == false || api.connectionError != nil {
+                Button { api.retryConnection() } label: { Label(api.online == false ? ConnectionNotice.offline : "Обновить библиотеку",systemImage:"arrow.clockwise") }
+            } else if api.user == nil && !api.busy && !api.restoring { SignIn().buttonStyle(.bordered) }
             if pending.entries.contains(where:{$0.owner == api.owner}), !privacy, api.user != nil {
                 Button("Синхронизировать офлайн-прогресс") { Task { await pending.drain(api) } }
             }
@@ -215,18 +300,24 @@ struct LibraryView:View {
         ScrollView {
             VStack(alignment:.leading,spacing:16) {
                 controls(files.count)
-                if books.isEmpty && (!api.busy || downloaded) {
-                    ContentUnavailableView(downloaded ? "Нет скачанных тайтлов" : "Тайтлов пока нет",systemImage:downloaded ? "arrow.down.circle" : "books.vertical",description:Text(filter != 0 ? "Сбросьте фильтр, чтобы увидеть все тайтлы." : downloaded ? "Скачайте главы в карточке тайтла." : "Добавьте закладку или включите отслеживание в карточке тайтла."))
+                if books.isEmpty && !scanning && (!api.busy || downloaded) {
+                    ContentUnavailableView(filtered ? "Ничего не найдено" : downloaded ? "Нет скачанных тайтлов" : "Тайтлов пока нет",systemImage:downloaded ? "arrow.down.circle" : "books.vertical",description:Text(filtered ? "Сбросьте фильтр, чтобы увидеть все тайтлы." : downloaded ? "Скачайте главы в карточке тайтла." : "Добавьте закладку или включите отслеживание в карточке тайтла."))
                 }
                 LazyVGrid(columns:useRows ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum:102,maximum:174),spacing:12,alignment:.top)],alignment:.leading,spacing:16) {
                     ForEach(books) { book in
                         Button { select(book) } label: {
                             ShelfTile(book:book,row:useRows,pinned:pins.contains(book.id),count:counts[book.id] ?? 0,offline:sizes[book.id] ?? 0,editing:editing,checked:selection.contains(book.id))
                         }.buttonStyle(.plain)
+                        .contextMenu {
+                            if !editing && !privacy {
+                                Button(pins.contains(book.id) ? "Открепить" : "Закрепить",
+                                       systemImage:pins.contains(book.id) ? "pin.slash" : "pin") { togglePin(book) }
+                            }
+                        }
                     }
                 }
                 if !downloaded && api.busy { ProgressView().frame(maxWidth:.infinity) }
-                else if !downloaded && api.more {
+                else if !downloaded && api.more && !scanning && !api.restoring {
                     Button("Загрузить ещё") { api.perform { try await api.load(api.folder,append:true) } }.frame(maxWidth:.infinity)
                 }
             }.padding(.horizontal,16).padding(.vertical,10)
@@ -235,6 +326,9 @@ struct LibraryView:View {
             ToolbarItemGroup(placement:.topBarTrailing) {
                 if editing { Button("Готово") { finish() } }
                 else {
+                    Button { filtering = true } label: {
+                        Image(systemName:filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    }.accessibilityLabel("Фильтры")
                     Button { updates = true } label: {
                         Image(systemName:unread > 0 ? "bell.fill" : "bell")
                             .overlay(alignment:.topTrailing) { ChapterBadge(count:unread).fixedSize().offset(x:9,y:-6) }
@@ -243,12 +337,14 @@ struct LibraryView:View {
                 }
             }
         }
+        .task(id:scanKey) { await scan() }
+        .sheet(isPresented:$filtering) { filters }
         .safeAreaInset(edge:.bottom) { if editing { actions(books) } }
         .onReceive(NotificationCenter.default.publisher(for:.cloudApplied)) { _ in localState() }
         .refreshable { await refresh() }.onAppear { localState() }
-        .onChange(of:api.owner) { _,_ in finish(); filter = 0; selected = nil; openLocal = nil; localState() }
+        .onChange(of:api.owner) { _,_ in reset(); filtering = false; selected = nil; openLocal = nil; localState() }
         .onChange(of:privacy) { _,_ in localState() }
-        .onChange(of:downloaded) { _,_ in filter = 0; finish() }
+        .onChange(of:downloaded) { _,_ in reset() }
         .navigationDestination(item:$openLocal) { id in OfflineView(slug:id) }
         .sheet(item:$selected,onDismiss:localState) { Contents(book:$0) }
         .sheet(isPresented:$updates,onDismiss:localState) { UpdatesView() }
@@ -256,6 +352,7 @@ struct LibraryView:View {
 }
 
 private struct UpdatesView:View {
+    @AppStorage("accent") private var accent = Accent.standard
     @EnvironmentObject private var api:Service
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var following = Following.shared
@@ -279,7 +376,7 @@ private struct UpdatesView:View {
                     Button { selected = entry.book } label: {
                         BookLine(book:entry.book,detail:"Новых глав · \(entry.count)   Последняя · \(entry.latestNumber ?? "—")")
                     }.swipeActions {
-                        Button("Просмотрено",systemImage:"checkmark") { following.acknowledge(api.owner,[entry.id]) }.tint(.green).disabled(privacy)
+                        Button("Просмотрено",systemImage:"checkmark") { following.acknowledge(api.owner,[entry.id]) }.tint(Accent.color(accent)).disabled(privacy)
                     }
                 }
             }.navigationTitle("Обновления").toolbar { Button("Готово") { dismiss() } }

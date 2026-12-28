@@ -2,6 +2,7 @@ import SwiftUI
 import CryptoKit
 import Security
 import WebKit
+import Network
 
 typealias Object = [String: Any]
 struct Problem: LocalizedError {
@@ -271,13 +272,97 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
 }
 
 @MainActor final class Service: ObservableObject {
-    @Published var online:Bool?
+    static let main = Service()
+    @Published private(set) var network = NetworkCycle()
+    var online:Bool? { network.online }
+    @Published private(set) var restoring = false
+    @Published var connectionError:String?
+    private var monitor:NWPathMonitor?
+    private var profileJob:Task<Void,Never>?
+    private var retryProfile = false
+    private var monitorID = 0
+    private var wasWiFi = false
+
+    private var forceNextPath = false
+    func unlockIfNeeded() {
+        guard session == nil, UIApplication.shared.isProtectedDataAvailable,
+              UserDefaults.standard.integer(forKey:"lastAccount") > 0 else { return }
+        session = Session.restore()
+        if session != nil { objectWillChange.send(); requestProfile() }
+    }
+    func watchNetwork(restart:Bool = false) {
+        guard monitor == nil || restart else { return }
+        monitor?.cancel()
+        monitorID += 1
+        let token = monitorID
+        let pathMonitor = NWPathMonitor()
+        monitor = pathMonitor
+        forceNextPath = restart
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let available = path.status == .satisfied
+            let wifi = available && path.usesInterfaceType(.wifi)
+            DispatchQueue.main.async {
+                guard let self, self.monitorID == token else { return }
+                self.pathChanged(available,wifi:wifi,force:self.forceNextPath)
+                self.forceNextPath = false
+            }
+        }
+        pathMonitor.start(queue:DispatchQueue(label:"MangaLib.Network"))
+    }
+    private func pathChanged(_ available:Bool,wifi:Bool,force:Bool) {
+        let old = network
+        network.update(available,force:force || wifi != wasWiFi)
+        wasWiFi = wifi
+        Shelf.shared.wireless = wifi
+        guard network.revision != old.revision else { return }
+        profileJob?.cancel()
+        restoring = false
+        retryProfile = false
+        connectionError = nil
+        if !available {
+            Task { await PageBytes.shared.interruptPending() }
+            EventLog.shared.write(.network,"Нет сети")
+            Shelf.shared.schedule()
+            return
+        }
+        EventLog.shared.write(.network,"Обновление после проверки сети")
+        requestProfile()
+        DownloadQueue.shared.wake(self)
+        if old.online == false { SyncStore.shared.run(self) }
+    }
+    func requestProfile() {
+        guard hasLogin, online == true else { return }
+        if busy { retryProfile = true; return }
+        profileJob?.cancel()
+        let ticket = network.revision
+        connectionError = nil
+        restoring = true
+        profileJob = Task {
+            defer { if !Task.isCancelled && network.accepts(ticket) { restoring = false } }
+            do { try await restore() }
+            catch {
+                guard !Task.isCancelled, network.accepts(ticket), !(error is CancellationError) else { return }
+                connectionError = explain(error)
+            }
+        }
+    }
+    func retryConnection() {
+        // Re-sample even an unchanged path (e.g. router reconnect or captive network).
+        watchNetwork(restart:true)
+    }
     func explain(_ error:Error) -> String {
         ConnectionNotice.network(error,online:online) ?? error.localizedDescription
     }
     @Published var user: Int?
     @Published var name = ""
-    @Published var busy = false
+    @Published var busy = false {
+        didSet {
+            if !busy && retryProfile {
+                retryProfile = false
+                requestProfile()
+            }
+        }
+    }
     @Published var issue: String?
     @Published var warning: String?
     @Published var folders = [0:"Все папки"]
@@ -299,10 +384,15 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         Task {
             defer { busy = false }
             do { try await job() }
+            catch is CancellationError { return }
             catch { EventLog.shared.write(.account,"Операция профиля не завершена",error:error); issue = explain(error) }
         }
     }
     func logout() {
+        profileJob?.cancel()
+        restoring = false
+        connectionError = nil
+        retryProfile = false
         let result = SecItemDelete(Session.key as CFDictionary)
         OfflineSync.shared.forget(owner)
         generation += 1
@@ -336,6 +426,9 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         let sent = session?.access
         let items = extra + query.map{URLQueryItem(name:$0.key,value:$0.value)} + fields.map{URLQueryItem(name:"fields[]",value:$0)}
         var r = URLRequest(url:items.isEmpty ? base : base.appending(queryItems:items),cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:22)
+        if body == nil && (path == "/auth/me" || !auth || path.hasPrefix("/bookmarks")) {
+            r.timeoutInterval = 10
+        }
         if wifiOnly { r.allowsCellularAccess = false }
         r.allHTTPHeaderFields = ["Accept":"application/json","Site-Id":"1","Referer":"https://mangalib.org/","Origin":"https://mangalib.org"]
         if auth {
@@ -356,6 +449,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
             EventLog.shared.write(area,"Сетевой запрос не выполнен",error:error)
             throw error
         }
+        if body == nil { try Task.checkCancellation() }
         guard generation == epoch else { throw CancellationError() }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 && auth && retry, let token = session?.refresh {
@@ -392,7 +486,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         let response = try await request("/auth/me")
         guard let d = response["data"] as? Object, let id = number(d["id"]) else { throw Problem("Не удалось подтвердить профиль.") }
         UserDefaults.standard.set(id,forKey:"lastAccount")
-        warning = nil
+        connectionError = nil
         user = id
         let pictures = d["avatar"] as? Object
         avatar = (pictures?["url"] as? String ?? pictures?["default"] as? String ?? pictures?["thumbnail"] as? String).flatMap { $0.hasPrefix("https://") ? URL(string:$0) : nil }
@@ -401,18 +495,21 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
     }
     func reload() async throws {
         guard let user else { return }
+        let ticket = network.revision
         let response = try await request("/bookmarks/folder/\(user)")
         var map = [0:"Все папки"]
         for row in response["data"] as? [Object] ?? [] {
             let sites = (row["site_ids"] as? [Any] ?? []).compactMap(number)
             if let id = number(row["id"]), sites.isEmpty || sites.contains(1) { map[id] = row["name"] as? String ?? "Папка \(id)" }
         }
+        guard ticket == network.revision else { throw CancellationError() }
         folders = map
         try await load(map[folder] == nil ? 0 : folder)
         await OfflineSync.shared.drain(self)
     }
     func load(_ selected: Int, append: Bool = false) async throws {
         guard let user else { return }
+        let ticket = network.revision
         let p = append ? page+1 : 1
         let result = try await request("/bookmarks",query:["user_id":String(user),"page":String(p),"status":String(selected),"sort_by":"updated_at","sort_type":"desc"])
         guard let rows = result["data"] as? [Object] else { throw Problem("Изменился формат библиотеки.") }
@@ -420,6 +517,8 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         let incoming = rows.compactMap(Book.init)
         if !rows.isEmpty && incoming.isEmpty { throw Problem("Не удалось прочитать тайтлы.") }
         for book in incoming where !list.contains(where:{$0.id == book.id}) { list.append(book) }
+        guard ticket == network.revision else { throw CancellationError() }
+        connectionError = nil
         folder = selected
         page = p
         books = list
