@@ -6,8 +6,24 @@ enum Accent {
     static let colors = LivePalette.colors
     static let names = ["Белый","Мятный","Голубой","Оранжевый","Розовый","Фиолетовый","Зелёный","Жёлтый"]
     static func fill(_ i:Int) -> Color { colors.indices.contains(i) ? colors[i] : colors[standard] }
+    private static let foreground = colors.indices.map(makeColor)
     static func color(_ index:Int) -> Color {
-        let i = colors.indices.contains(index) ? index : standard
+        foreground[foreground.indices.contains(index) ? index : standard]
+    }
+    static func ink(_ index:Int) -> Color {
+        let base = UIColor(fill(index))
+        return Color(uiColor:UIColor { traits in
+            var r:CGFloat = 0, g:CGFloat = 0, b:CGFloat = 0, a:CGFloat = 0
+            guard base.resolvedColor(with:traits).getRed(&r,green:&g,blue:&b,alpha:&a) else { return .black }
+            func linear(_ v:CGFloat) -> Double {
+                let x = Double(v)
+                return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055,2.4)
+            }
+            let y = 0.2126*linear(r) + 0.7152*linear(g) + 0.0722*linear(b)
+            return y > 0.179 ? .black : .white
+        })
+    }
+    private static func makeColor(_ i:Int) -> Color {
         // Preserve the actual swatches and adapt foreground contrast to the surface.
         if i == 0 { return Color(uiColor:.label) }
         let base = UIColor(colors[i])
@@ -324,7 +340,7 @@ struct Discover:View {
             HStack {
                 Button(action:retryAll) { Label("Повторить",systemImage:"arrow.clockwise") }.buttonStyle(.bordered)
                 if checking && api.online == true { ProgressView().controlSize(.small) }
-                NavigationLink { OfflineView() } label: { Label("Загрузки",systemImage:"arrow.down.circle") }
+                NavigationLink { OfflineView() } label: { AccentRow("Загрузки",systemImage:"arrow.down.circle") }
             }
         }.frame(maxWidth:.infinity,alignment:.leading).padding()
          .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:18)).padding(.horizontal)

@@ -49,6 +49,7 @@ private struct DebugPanel:View {
     @AppStorage("hideIsland") private var hidden = false
     @AppStorage("debug.oled") private var oled = false
     @AppStorage("debug.keyboard") private var darkKeyboard = false
+    @AppStorage("debug.scrollTiming") private var scrollTiming = false
     @AppStorage("debug.readerTiming") private var readerTiming = false
     @State private var delay = 30
     @State private var due:Date?
@@ -91,9 +92,12 @@ private struct DebugPanel:View {
                 Toggle("Время открытия главы",isOn:$readerTiming)
             } footer: { Text("Показывает время до первой видимой страницы и источник данных в читалке. Замеры не сохраняются.") }
             Section {
-                Picker("Задержка",selection:$delay) {
-                    ForEach(ChapterTest.intervals,id:\.self) { value in Text("\(value) с").tag(value) }
-                }.pickerStyle(.segmented)
+                Toggle("Замер прокрутки",isOn:$scrollTiming).disabled(privacy)
+            } footer: {
+                Text("После свайпа в журнале «Читалка» появятся число пауз длиннее 33 мс, самый долгий интервал между кадрами и время ожидания изображений, если оно было. В приватном режиме замер отключён.")
+            }
+            Section {
+                AccentSegments("Задержка",selection:$delay,items:ChapterTest.intervals.map{ ("\($0) с",$0) })
                 Button(due == nil ? "Запланировать уведомление" : "Перенести уведомление",systemImage:"bell.badge") { schedule() }
                 if let due {
                     HStack { Text("До отправки"); Spacer(); Text(due,style:.timer).monospacedDigit().multilineTextAlignment(.trailing) }
@@ -118,8 +122,8 @@ private struct DebugPanel:View {
                 Text(hidden ? "Включите показ загрузок в настройках уведомлений MangaLib." : controller.activeJob ? "Дождитесь окончания загрузки." : "После запуска сверните приложение или заблокируйте экран, чтобы увидеть индикатор.")
             }
             Section {
-                NavigationLink { Diagnostics() } label: { Label("Диагностика",systemImage:"stethoscope") }
-                NavigationLink { LogView() } label: { Label("Журнал событий",systemImage:"doc.text.magnifyingglass") }
+                NavigationLink { Diagnostics() } label: { AccentRow("Диагностика",systemImage:"stethoscope") }
+                NavigationLink { LogView() } label: { AccentRow("Журнал событий",systemImage:"doc.text.magnifyingglass") }
                 Button("Настройки iOS",systemImage:"gear") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) }
             }
         }

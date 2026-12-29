@@ -57,40 +57,48 @@ import ImageIO
                     try Data(contentsOf:url).write(to:root.appendingPathComponent("Preview-"+palette.name+".png"))
                 }
             }
-        }
-        let file = root.appendingPathComponent("Info.plist")
-        var plist = try PropertyListSerialization.propertyList(from:Data(contentsOf:file),format:nil) as! [String:Any]
-        for ipad in [true,false] {
-            var variants = [String:Any]()
-            let sizes = ipad ? ["60","76","83.5"] : ["60"]
-            for item in palettes.dropFirst() {
-                variants[item.name] = ["CFBundleIconFiles":sizes.map{item.name+$0}]
+            // The picker and Live Activity still use the small previews.
+            // Home Screen variants must go through the iOS catalog compiler.
+            let name = palette.name == "Icon" ? "AppIcon" : palette.name
+            let catalog = URL(fileURLWithPath:CommandLine.arguments[2],isDirectory:true)
+            let set = catalog.appendingPathComponent(name+".appiconset",isDirectory:true)
+            try FileManager.default.createDirectory(at:set,withIntermediateDirectories:true)
+            let ctx = context(1024)
+            ctx.interpolationQuality = .high
+            ctx.draw(source,in:CGRect(x:0,y:0,width:1024,height:1024))
+            let artwork = ctx.makeImage()!
+            let variants = name == "Noir" ? ["","dark","tinted"] : [""]
+            var assets:[[String:Any]] = []
+            for appearance in variants {
+                let filename = name + (appearance.isEmpty ? "" : "-"+appearance) + ".png"
+                let target = set.appendingPathComponent(filename)
+                let out = CGImageDestinationCreateWithURL(target as CFURL,"public.png" as CFString,1,nil)!
+                CGImageDestinationAddImage(out,artwork,nil)
+                precondition(CGImageDestinationFinalize(out))
+                var entry:[String:Any] = ["filename":filename,"idiom":"universal","platform":"ios","size":"1024x1024"]
+                if !appearance.isEmpty { entry["appearances"] = [["appearance":"luminosity","value":appearance]] }
+                assets.append(entry)
             }
-            plist[ipad ? "CFBundleIcons~ipad" : "CFBundleIcons"] = [
-                "CFBundlePrimaryIcon":["CFBundleIconFiles":sizes.map{"Icon"+$0}],
-                "CFBundleAlternateIcons":variants
-            ] as [String:Any]
+            let info:[String:Any] = ["author":"xcode","version":1]
+            let contents:[String:Any] = ["images":assets,"info":info]
+            try JSONSerialization.data(withJSONObject:contents).write(to:set.appendingPathComponent("Contents.json"))
+            if name == "AppIcon" {
+                try JSONSerialization.data(withJSONObject:["info":info]).write(to:catalog.appendingPathComponent("Contents.json"))
+            }
         }
-        try PropertyListSerialization.data(fromPropertyList:plist,format:.xml,options:0).write(to:file,options:.atomic)
-        print("Icon catalog checks passed")
+        print("Generated icon sources and previews")
     }
 }
 #else
 import SwiftUI
 @MainActor enum ChosenIcon {
-    private static let preference = "icon.confirmed"
     static var name:String {
-        if let stored = UserDefaults.standard.string(forKey:preference),
-           palettes.contains(where:{$0.name == stored}) { return stored }
         let current = UIApplication.shared.alternateIconName ?? ""
-        return palettes.first(where: { $0.name == current || $0.name+"60" == current })?.name ?? "Icon"
-    }
-    static func confirm(_ key:String) {
-        UserDefaults.standard.set(key,forKey:preference)
-        IslandController.shared.iconChanged()
+        return palettes.first(where: { $0.name == current || $0.name+"60" == current || $0.name+"60x60" == current })?.name ?? "Icon"
     }
 }
 struct IconPicker:View {
+    @AppStorage("accent") private var accent = Accent.standard
     @State private var active = ChosenIcon.name
     @State private var changing = false
     @State private var error = false
@@ -118,9 +126,20 @@ struct IconPicker:View {
                 if let problem {
                     EventLog.shared.write(.app,"Ошибка смены иконки",error:problem)
                 } else {
-                    // SpringBoard can still report the old name during the callback.
-                    ChosenIcon.confirm(key)
+                    // Only mark the system-confirmed selection. A local
+                    // preference can outlive a reinstall or a failed switch.
                     active = key
+                    Task { @MainActor in
+                        try? await Task.sleep(for:.milliseconds(800))
+                        guard !changing,active == key else { return }
+                        let actual = ChosenIcon.name
+                        active = actual
+                        IslandController.shared.iconChanged()
+                        if actual != key {
+                            EventLog.shared.write(.app,"iOS не подтвердила смену иконки",failed:true)
+                            error = true
+                        } else { EventLog.shared.write(.app,"iOS подтвердила смену иконки") }
+                    }
                 }
             }
         }
@@ -135,9 +154,9 @@ struct IconPicker:View {
                         preview(entry.name).resizable().frame(width:58,height:58)
                             .clipShape(RoundedRectangle(cornerRadius:13,style:.continuous))
                             .overlay(RoundedRectangle(cornerRadius:13).stroke(Color.primary.opacity(0.15)))
-                        Text(entry.label).foregroundStyle(Color.primary)
+                        Text(entry.label).foregroundStyle(entry.name == active ? Accent.color(accent) : Color.primary)
                         Spacer()
-                        if entry.name == active { Image(systemName:"checkmark.circle.fill").font(.title2).foregroundStyle(.tint) }
+                        if entry.name == active { Image(systemName:"checkmark.circle.fill").font(.title2).foregroundStyle(Accent.color(accent)) }
                     }.frame(minHeight:68).contentShape(Rectangle())
                 }.disabled(changing || restriction != nil).accessibilityAddTraits(active == entry.name ? .isSelected : [])
             }

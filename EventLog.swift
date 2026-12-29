@@ -128,11 +128,11 @@ struct LogView:View {
             Section {
                 Toggle("Вести журнал",isOn:Binding(get:{!disabled},set:{disabled = !$0})).disabled(privacy)
                 if !privacy {
-                    Picker("События",selection:$errors) { Text("Все").tag(false); Text("Ошибки").tag(true) }.pickerStyle(.segmented)
+                    AccentSegments("События",selection:$errors,items:[("Все",false),("Ошибки",true)])
                     Picker("Раздел",selection:$area) {
                         Text("Все разделы").tag(nil as LogArea?)
                         ForEach(LogArea.allCases,id:\.self) { item in Text(item.rawValue).tag(Optional(item)) }
-                    }
+                    }.foregroundStyle(.tint)
                 }
             } footer: {
                 Text(privacy ? "В приватном режиме журнал скрыт и запись приостановлена." : "На устройстве хранятся до 350 событий за последние 7 дней. В отчёт попадут только выбранные события, версия приложения и iOS. Адреса, токены и названия тайтлов не записываются.")

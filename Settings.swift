@@ -199,25 +199,52 @@ struct Watchlist:View {
     }
 }
 
-private struct SettingsGlyph:View {
-    let symbol:String
-    let color:Color
-    @ScaledMetric(relativeTo:.body) private var size:CGFloat = 29
-    var body:some View {
-        let side = min(38,max(27,size))
-        let shape = RoundedRectangle(cornerRadius:side*0.235,style:.continuous)
-        Image(systemName:symbol)
-            .symbolRenderingMode(.monochrome)
-            .font(.system(size:side*0.56,weight:.medium))
-            .foregroundStyle(.white)
-            .frame(width:side,height:side)
-            .background {
-                shape.fill(color)
-                    .overlay(shape.fill(LinearGradient(colors:[.white.opacity(0.17),.clear,.black.opacity(0.08)],
-                                                       startPoint:.top,endPoint:.bottom)))
-                    .overlay(shape.strokeBorder(.white.opacity(0.13),lineWidth:0.5))
+private struct InterfaceSettings:View {
+    @AppStorage("accent") private var accent = Accent.standard
+    private var chosen:Color { Accent.color(accent) }
+    @AppStorage("searchList") var rows = false
+    @AppStorage("searchColumns") var columns = 3
+    @AppStorage("chapterStyle") var chapterStyle = 0
+    @AppStorage("theme") var theme = 2
+    @AppStorage("reader.chapterArrows") private var arrows = false
+    var interface:some View {
+        Section("Интерфейс") {
+            VStack(alignment:.leading,spacing:10) {
+                AccentRow("Тема",systemImage:"circle.lefthalf.filled")
+                AccentSegments("Тема",selection:$theme,items:[("Авто",0),("Светлая",1),("Тёмная",2)])
+            }.padding(.vertical,6)
+            VStack(alignment:.leading,spacing:10) {
+                AccentRow("Акцентный цвет",systemImage:"paintpalette")
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:34))],spacing:10) {
+                    ForEach(Accent.colors.indices,id:\.self) { i in
+                        Button { accent = i } label: {
+                            Circle().fill(Accent.colors[i]).frame(width:31,height:31)
+                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.17),lineWidth:1))
+                                .overlay { if i == accent { Image(systemName:"checkmark").bold().foregroundStyle(Accent.ink(i)) } }
+                        }.buttonStyle(.plain).frame(minHeight:40).accessibilityLabel(Accent.names[i]).accessibilityAddTraits(i == accent ? .isSelected : [])
+                    }
+                }
             }
-            .accessibilityHidden(true)
+            Toggle("Стрелки смены глав в читалке",isOn:$arrows)
+            NavigationLink { IconPicker() } label: { AccentRow("Иконка приложения",systemImage:"app.dashed") }
+            NavigationLink { LayoutOptions() } label: {
+                HStack {
+                    AccentRow("Отображение поиска",systemImage:"magnifyingglass")
+                    Spacer(minLength:6)
+                    Text(rows ? "Список" : "\(columns) столбца").foregroundStyle(chosen)
+                }.foregroundStyle(chosen)
+            }
+            NavigationLink { LayoutOptions(chapters:true) } label: {
+                HStack {
+                    AccentRow("Список глав",systemImage:"list.bullet")
+                    Spacer(minLength:6)
+                    Text(ChapterPreview.names[min(max(0,chapterStyle),2)]).foregroundStyle(chosen)
+                }.foregroundStyle(chosen)
+            }
+        }
+    }
+    var body:some View {
+        Form { interface }.toggleStyle(AccentSwitchStyle()).tint(chosen).oledSurface().navigationTitle("Интерфейс")
     }
 }
 
@@ -225,19 +252,14 @@ struct SettingsView:View {
     @EnvironmentObject var api:Service
     @AppStorage("privateReading") var incognito = false
     @AppStorage("accent") var accent = Accent.standard
-    @AppStorage("searchList") var rows = false
-    @AppStorage("searchColumns") var columns = 3
-    @AppStorage("chapterStyle") var chapterStyle = 0
     var chosen:Color { Accent.color(accent) }
     @AppStorage("reader.mode") var mode = 0
-    @AppStorage("theme") var theme = 2
     @AppStorage("hideCredits") var hideCredits = false
     @AppStorage("hideIsland") var hideIsland = false
     @AppStorage("offlineAlerts") var files = false
     @AppStorage("chapterAlerts") var chapters = false
     @State private var denied = false
     @State private var cache = 0
-    @AppStorage("reader.chapterArrows") private var arrows = false
     @State private var confirmLogout = false
     @ObservedObject private var shelf = Shelf.shared
     var account:some View {
@@ -252,74 +274,26 @@ struct SettingsView:View {
                     }
                 }
                 NavigationLink { EditAccount(uid:uid,photoOnly:true) } label: {
-                    category("Изменить аватар","camera.fill",.gray)
+                    AccentRow("Изменить аватар",systemImage:"person.crop.square")
                 }.disabled(incognito)
                 NavigationLink { EditAccount(uid:uid,photoOnly:false) } label: {
-                    category("Редактировать профиль","person.fill",.blue)
+                    AccentRow("Редактировать профиль",systemImage:"pencil.circle")
                 }.disabled(incognito)
-                Button { api.retryConnection() } label: {
-                    category(api.restoring ? "Обновляем профиль…" : "Обновить профиль","arrow.clockwise",.teal)
-                }.disabled(api.busy || api.restoring)
+                Button { api.retryConnection() } label: { AccentRow(api.restoring ? "Обновляем профиль…" : "Обновить профиль",systemImage:"arrow.clockwise") }.disabled(api.busy || api.restoring)
             } else { SignIn() }
-            NavigationLink { InsightsView() } label: { category("Статистика чтения","chart.bar.fill",.indigo) }
+            NavigationLink { InsightsView() } label: { AccentRow("Статистика чтения",systemImage:"chart.bar.fill") }
             if api.hasLogin, let warning = api.online == false ? ConnectionNotice.offline : api.connectionError {
                 Label(warning,systemImage:api.online == false ? "wifi.slash" : "exclamationmark.triangle").font(.footnote).foregroundStyle(.secondary)
             }
             if let warning = api.warning { Text(warning).font(.footnote).foregroundStyle(.secondary) }
-            if api.hasLogin {
-                Button(role:.destructive) { confirmLogout = true } label: {
-                    Label { Text("Выйти").foregroundStyle(.red) } icon: {
-                        SettingsGlyph(symbol:"rectangle.portrait.and.arrow.right",color:.red)
-                    }
-                }.disabled(api.busy)
-            }
-        }
-    }
-    var interface:some View {
-        Section("Интерфейс") {
-            VStack(alignment:.leading,spacing:10) {
-                category("Тема","circle.lefthalf.filled",.indigo)
-                Picker("Тема",selection:$theme) {
-                    Text("Авто").tag(0)
-                    Text("Светлая").tag(1)
-                    Text("Тёмная").tag(2)
-                }.pickerStyle(.segmented)
-            }.padding(.vertical,6)
-            VStack(alignment:.leading,spacing:10) {
-                category("Акцентный цвет","paintpalette.fill",.pink)
-                LazyVGrid(columns:[GridItem(.adaptive(minimum:34))],spacing:10) {
-                    ForEach(Accent.colors.indices,id:\.self) { i in
-                        Button { accent = i } label: {
-                            Circle().fill(Accent.colors[i]).frame(width:31,height:31)
-                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.17),lineWidth:1))
-                                .overlay { if i == accent { Image(systemName:"checkmark").bold().foregroundStyle(.black) } }
-                        }.buttonStyle(.plain).frame(minHeight:40).accessibilityLabel(Accent.names[i]).accessibilityAddTraits(i == accent ? .isSelected : [])
-                    }
-                }
-            }
-            Toggle("Стрелки смены глав в читалке",isOn:$arrows)
-            NavigationLink { IconPicker() } label: { category("Иконка приложения","square.grid.2x2.fill",.indigo) }
-            NavigationLink { LayoutOptions() } label: {
-                HStack {
-                    category("Отображение поиска","magnifyingglass",.blue)
-                    Spacer(minLength:6)
-                    Text(rows ? "Список" : "\(columns) столбца").foregroundStyle(chosen)
-                }.foregroundStyle(chosen)
-            }
-            NavigationLink { LayoutOptions(chapters:true) } label: {
-                HStack {
-                    category("Список глав","list.bullet",.orange)
-                    Spacer(minLength:6)
-                    Text(ChapterPreview.names[min(max(0,chapterStyle),2)]).foregroundStyle(chosen)
-                }.foregroundStyle(chosen)
-            }
+            if api.hasLogin { Button("Выйти",systemImage:"rectangle.portrait.and.arrow.right",role:.destructive) { confirmLogout = true }.tint(.red).disabled(api.busy) }
         }
     }
     @ViewBuilder var reading:some View {
         Section {
             NavigationLink { ReadingLayoutOptions() } label: {
                 HStack {
-                    category("Режим чтения","book.fill",.green)
+                    AccentRow("Режим чтения",systemImage:"book.pages")
                     Spacer(minLength:8)
                     Text(ReadingLayoutOptions.name(mode)).foregroundStyle(chosen)
                 }
@@ -342,20 +316,13 @@ struct SettingsView:View {
             }
         })
     }
-    private func category(_ name:String,_ symbol:String,_ color:Color) -> some View {
-        Label {
-            Text(name).foregroundStyle(.primary)
-        } icon: {
-            SettingsGlyph(symbol:symbol,color:color)
-        }
-    }
     private var alerts:some View {
         Form {
             Section {
                 Toggle("Новые главы",isOn:permission($chapters)).disabled(incognito)
                 Toggle("Завершение всей загрузки",isOn:permission($files)).disabled(incognito)
                 Toggle("Dynamic Island и Live Activities",isOn:Binding(get:{!hideIsland},set:{ hideIsland = !$0 })).disabled(incognito)
-                NavigationLink { Watchlist() } label: { category("Отслеживаемые","bell.badge.fill",.red) }
+                NavigationLink { Watchlist() } label: { AccentRow("Отслеживаемые",systemImage:"bell") }
             } header: { Text("Уведомления") } footer: {
                 Text("Колокольчик в карточке тайтла включает отслеживание новых глав. О загрузках приходит одно уведомление на всю группу. Live Activities показывают название и прогресс на экране блокировки и в Dynamic Island.")
             }
@@ -366,47 +333,41 @@ struct SettingsView:View {
             account
             Section {
                 NavigationLink { SyncPanel(owner:api.owner).id(api.owner) } label: {
-                    category("Синхронизация","icloud.fill",.blue)
+                    AccentRow("Синхронизация",systemImage:"arrow.triangle.2.circlepath.icloud")
                 }
             }
             Section {
-                Toggle(isOn:$incognito) { category("Приватный режим","eye.slash.fill",.gray) }
+                Toggle("Приватный режим",isOn:$incognito)
             } footer: {
                 Text("Скрывает историю, приостанавливает статистику и сохранение прогресса. Новые загрузки, уведомления и дисковый кеш страниц отключены.")
             }
             Section {
                 NavigationLink {
-                    Form { interface }.toggleStyle(AccentSwitchStyle()).tint(chosen).oledSurface().navigationTitle("Интерфейс")
-                } label: { category("Интерфейс","textformat",.blue) }
+                    InterfaceSettings()
+                } label: { AccentRow("Интерфейс",systemImage:"textformat") }
                 NavigationLink {
                     Form { reading }.toggleStyle(AccentSwitchStyle()).tint(chosen).oledSurface().navigationTitle("Читалка")
-                } label: { category("Читалка","book.fill",.green) }
-                NavigationLink { alerts } label: { category("Уведомления","bell.fill",.red) }
-                NavigationLink { DownloadSettings() } label: { category("Настройки загрузок","slider.horizontal.3",.indigo) }
-                NavigationLink { ServerPanel() } label: { category("Серверы MangaLib","globe",.green) }
+                } label: { AccentRow("Читалка",systemImage:"book.pages") }
+                NavigationLink { alerts } label: { AccentRow("Уведомления",systemImage:"bell") }
+                NavigationLink { DownloadSettings() } label: { AccentRow("Настройки загрузок",systemImage:"slider.horizontal.3") }
+                NavigationLink { ServerPanel() } label: { AccentRow("Серверы MangaLib",systemImage:"network") }
             }
             Section {
                 if !incognito {
                     HStack {
-                        category("Тайтлов в истории","clock.fill",.orange)
+                        AccentRow("Тайтлов в истории",systemImage:"clock")
                         Spacer()
                         Text(String(Visit.list(api.owner).count)).monospacedDigit().foregroundStyle(chosen)
                     }
                 }
-                NavigationLink { OfflineView() } label: { category("Загрузки","arrow.down.to.line",.blue) }
+                NavigationLink { OfflineView() } label: { AccentRow("Загрузки",systemImage:"arrow.down.circle") }
 
-                Button {
+                Button("Очистить кеш страниц · \(ByteCountFormatter.string(fromByteCount:Int64(cache),countStyle:.file))") {
                     Task { await PageBytes.shared.clear(); cache = await PageBytes.shared.size() }
-                } label: {
-                    HStack {
-                        category("Очистить кеш страниц","trash.fill",.gray)
-                        Spacer()
-                        Text(ByteCountFormatter.string(fromByteCount:Int64(cache),countStyle:.file)).foregroundStyle(chosen)
-                    }
                 }
             } header: { Text("На устройстве") } footer: { Text("Обложки и скачанные главы останутся на устройстве.") }
             Section {
-                NavigationLink { LogView() } label: { category("Журнал событий","doc.text.fill",.gray) }
+                NavigationLink { LogView() } label: { AccentRow("Журнал событий",systemImage:"doc.text.magnifyingglass") }
             } footer: { VersionFooter() }
         }.toggleStyle(AccentSwitchStyle())
 
@@ -459,7 +420,7 @@ private struct DownloadSettings:View {
             Section {
                 NavigationLink { OfflineView() } label: {
                     VStack(spacing:8) {
-                        HStack { Text("Скачано"); Spacer(); Text(usage).monospacedDigit() }.font(.headline)
+                        HStack { Text("Скачано"); Spacer(); Text(usage).monospacedDigit() }.font(.headline).foregroundStyle(Accent.color(accent))
                         HStack {
                             Text("Тайтлов · \(Set(entries.map{$0.book.id}).count)")
                             Spacer()

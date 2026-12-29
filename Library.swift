@@ -103,7 +103,7 @@ struct LibraryView:View {
                         Text("С новыми главами").tag(2)
                         Text("Закреплённые").tag(3)
                         Text("Начатые").tag(4)
-                    }.onChange(of:filter) { _,value in
+                    }.foregroundStyle(Accent.color(accent)).onChange(of:filter) { _,value in
                         if value == 4 { progress = 0 }
                         if value == 3 { onlyPinned = false }
                     }
@@ -112,7 +112,7 @@ struct LibraryView:View {
                             Text("Любое").tag(0)
                             Text("Начатые").tag(1)
                             Text("Не начаты").tag(2)
-                        }
+                        }.foregroundStyle(Accent.color(accent))
                     }
                     if !downloaded { Toggle("Есть скачанные главы",isOn:$onlyLocal) }
                     if filter != 3 { Toggle("Только закреплённые",isOn:$onlyPinned) }
@@ -263,10 +263,7 @@ struct LibraryView:View {
         }.font(.subheadline.bold()).padding().background(.bar)
     }
     @ViewBuilder private func controls(_ total:Int) -> some View {
-        Picker("Раздел",selection:$downloaded) {
-            Text("Все").tag(false)
-            Text("Скачанные").tag(true)
-        }.pickerStyle(.segmented).disabled(editing)
+        AccentSegments("Раздел",selection:$downloaded,items:[("Все",false),("Скачанные",true)]).disabled(editing)
         HStack {
             if !downloaded && api.user != nil {
                 Menu {
@@ -371,7 +368,7 @@ private struct UpdatesView:View {
             .sorted{($0.checkedAt ?? .distantPast) > ($1.checkedAt ?? .distantPast)}
         NavigationStack {
             List {
-                NavigationLink { Watchlist() } label: { Label("Отслеживаемые",systemImage:"bell") }
+                NavigationLink { Watchlist() } label: { AccentRow("Отслеживаемые",systemImage:"bell") }
                 if privacy { Text("Проверка обновлений приостановлена в приватном режиме.").foregroundStyle(.secondary) }
                 else if following.checking { ProgressView("Проверяем главы…") }
                 else if following.incomplete { Text("Часть тайтлов не удалось проверить. Потяните вниз, чтобы повторить.").foregroundStyle(.orange) }

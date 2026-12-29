@@ -7,6 +7,7 @@ enum CreditOCR {
     private static let context = CIContext(options:[.cacheIntermediates:false])
     private static func read(_ image:CGImage) -> String {
         let request = VNRecognizeTextRequest()
+        request.prefersBackgroundProcessing = true
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
         request.minimumTextHeight = 0.008

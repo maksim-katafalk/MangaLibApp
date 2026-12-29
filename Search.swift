@@ -312,10 +312,7 @@ private struct FilterSheet:View {
                 }
                 Section("Жанры · \(draft.genres.count)") {
                     if draft.genres.count > 1 {
-                        Picker("Совпадение",selection:$draft.anyGenre) {
-                            Text("Все выбранные").tag(false)
-                            Text("Любой").tag(true)
-                        }.pickerStyle(.segmented)
+                        AccentSegments("Совпадение",selection:$draft.anyGenre,items:[("Все выбранные",false),("Любой",true)])
                     }
                     choices(genres.filter{find.isEmpty || $0.1.localizedCaseInsensitiveContains(find)},$draft.genres)
                 }
@@ -330,7 +327,7 @@ private struct FilterSheet:View {
                 Button { apply(draft); dismiss() } label: {
                     Text(draft.count == 0 ? "Применить" : "Применить · \(draft.count)")
                         .font(.headline).frame(maxWidth:.infinity,minHeight:36)
-                }.buttonStyle(.borderedProminent).tint(Accent.fill(accent)).foregroundStyle(.black).padding().background(.bar)
+                }.buttonStyle(.borderedProminent).tint(Accent.fill(accent)).foregroundStyle(Accent.ink(accent)).padding().background(.bar)
             }
             .task {
                 guard let response = try? await api.request("/constants",auth:false,fields:["genres","types","status"]),

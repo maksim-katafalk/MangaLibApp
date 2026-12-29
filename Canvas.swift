@@ -1,6 +1,29 @@
 import SwiftUI
 import ImageIO
 
+// Keep decompression and conversion to a display-ready bitmap off UIKit's
+// thread. Serial decoding also bounds the peak memory of simultaneous fetches.
+private actor PageRasterizer {
+    static let shared = PageRasterizer()
+    func decode(_ bytes:Data,width:CGFloat) throws -> UIImage {
+        try Task.checkCancellation()
+        return try autoreleasepool {
+            guard let source = CGImageSourceCreateWithData(bytes as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
+                  let props = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+                  let w = props[kCGImagePropertyPixelWidth] as? Double,
+                  let h = props[kCGImagePropertyPixelHeight] as? Double,w > 0,h > 0 else { throw Problem("Нет изображения") }
+            let scale = min(1.0,Double(width)/w,sqrt(10000000/(w*h)))
+            let opts:[CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
+                kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceShouldCacheImmediately:true,
+                kCGImageSourceThumbnailMaxPixelSize:max(1,Int(min(24000,max(w,h)*scale)))]
+            guard let thumb = CGImageSourceCreateThumbnailAtIndex(source,0,opts as CFDictionary) else { throw Problem("Формат страницы") }
+            try Task.checkCancellation()
+            let image = UIImage(cgImage:thumb)
+            return image.preparingForDisplay() ?? image
+        }
+    }
+}
+
 enum Artwork {
     static let opening:NSCache<NSURL,UIImage> = {
         let cache = NSCache<NSURL,UIImage>()
@@ -21,16 +44,7 @@ enum Artwork {
         if let coverOnline { bytes = try await CoverCache.shared.get(url,online:coverOnline) }
         else { bytes = try await PageBytes.shared.get(url,wifiOnly:wifiOnly) }
         try Task.checkCancellation()
-        guard let source = CGImageSourceCreateWithData(bytes as CFData,nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
-              let w = props[kCGImagePropertyPixelWidth] as? Double,
-              let h = props[kCGImagePropertyPixelHeight] as? Double, w > 0, h > 0 else { throw Problem("Нет изображения") }
-        let scale = min(1.0,Double(width)/w,sqrt(10000000/(w*h)))
-        let opts:[CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
-            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceShouldCacheImmediately:true,
-            kCGImageSourceThumbnailMaxPixelSize:max(1,Int(min(24000,max(w,h)*scale)))]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source,0,opts as CFDictionary) else { throw Problem("Формат страницы") }
-        return UIImage(cgImage:image)
+        return try await PageRasterizer.shared.decode(bytes,width:width)
     }
 }
 struct BookCover: View {
@@ -52,62 +66,117 @@ struct BookCover: View {
     }
 }
 
-private final class LeafView:UIView {
-    let picture = UIImageView()
-    let retry = UIButton(type:.system)
-    let spinner = UIActivityIndicatorView(style:.medium)
-    var work:Task<Void,Never>?
-    var source:URL?
-    var resolution:CGFloat = 0
+// A recycled cell only owns one image while healthy. Error controls are
+// created on demand, and only visible, slow requests animate a spinner.
+private final class LeafView:UIImageView {
+    private var retry:UIButton?
+    private var spinner:UIActivityIndicatorView?
+    private var work:Task<Void,Never>?
+    private var wait:Task<Void,Never>?
+    private var revision = 0
+    private(set) var source:URL?
+    private var resolution:CGFloat = 0
     var onLoad:(()->Void)?
+
     override init(frame:CGRect) {
         super.init(frame:frame)
-        picture.contentMode = .scaleAspectFit
-        addSubview(picture)
-        addSubview(spinner)
-        addSubview(retry)
-        retry.setTitle("Повторить загрузку",for:.normal)
-        retry.addTarget(self,action:#selector(fetch),for:.touchUpInside)
+        contentMode = .scaleAspectFit
+        isUserInteractionEnabled = true
     }
     required init?(coder:NSCoder) { fatalError() }
-    @objc func fetch() {
+
+    func recycle() {
+        revision &+= 1
+        work?.cancel()
+        work = nil
+        wait?.cancel()
+        wait = nil
+        spinner?.stopAnimating()
+        retry?.isHidden = true
+        source = nil
+        image = nil
+        onLoad = nil
+    }
+    func configure(_ url:URL,width:CGFloat,visible:Bool) {
+        source = url
+        resolution = width
+        fetch(visible:visible)
+    }
+    @objc func retryFetch() { fetch(visible:true) }
+    private func fetch(visible:Bool) {
         guard let source else { return }
         let width = resolution
-        retry.isHidden = true
+        retry?.isHidden = true
+        revision &+= 1
+        let ticket = revision
         work?.cancel()
-        if !Privacy.isOn,let image = Artwork.opening.object(forKey:source as NSURL) {
-            picture.image = image
-            spinner.stopAnimating()
-            onLoad?()
+        if !Privacy.isOn,let cached = Artwork.opening.object(forKey:source as NSURL) {
+            finish(cached)
             return
         }
-        spinner.startAnimating()
-        work = Task { [weak self] in
-            let result:UIImage?
-            do { result = try await Artwork.image(source,width:width) }
-            catch {
-                if !Task.isCancelled { EventLog.shared.write(.reader,"Не удалось показать страницу",error:error) }
-                if !Task.isCancelled {
-                    let message = (error as? URLError)?.code == .notConnectedToInternet ? "Нет сети" :
-                        (source.isFileURL ? "Ошибка файла" : "Страница недоступна")
-                    self?.retry.setTitle(message + " · Повторить",for:.normal)
-                }
-                result = nil
+        work = Task(priority:visible ? .userInitiated : .utility) { [weak self] in
+            do {
+                let ready = try await Artwork.image(source,width:width)
+                guard !Task.isCancelled,let self,self.revision == ticket else { return }
+                self.finish(ready)
+            } catch {
+                guard !Task.isCancelled,let self,self.revision == ticket else { return }
+                EventLog.shared.write(.reader,"Не удалось показать страницу",error:error)
+                let message = (error as? URLError)?.code == .notConnectedToInternet ? "Нет сети" :
+                    (source.isFileURL ? "Ошибка файла" : "Страница недоступна")
+                self.failed(message)
             }
-            guard !Task.isCancelled, let self else { return }
-            self.picture.image = result
-            self.spinner.stopAnimating()
-            self.retry.isHidden = result != nil
-            self.onLoad?()
+        }
+        if visible { indicateIfSlow() }
+    }
+    private func finish(_ value:UIImage) {
+        work = nil
+        wait?.cancel()
+        wait = nil
+        spinner?.stopAnimating()
+        image = value
+        onLoad?()
+    }
+    private func failed(_ message:String) {
+        work = nil
+        wait?.cancel()
+        wait = nil
+        spinner?.stopAnimating()
+        let button = retry ?? UIButton(type:.system)
+        if retry == nil {
+            button.addTarget(self,action:#selector(retryFetch),for:.touchUpInside)
+            addSubview(button)
+            retry = button
+        }
+        button.setTitle(message + " · Повторить",for:.normal)
+        button.isHidden = false
+        if let scroll = superview { position(scroll.bounds) }
+        onLoad?()
+    }
+    private func indicateIfSlow() {
+        guard work != nil,wait == nil,spinner?.isAnimating != true else { return }
+        wait = Task { [weak self] in
+            do { try await Task.sleep(for:.milliseconds(180)) } catch { return }
+            guard let self else { return }
+            self.wait = nil
+            guard self.work != nil,let scroll = self.superview,self.frame.intersects(scroll.bounds) else { return }
+            let indicator = self.spinner ?? UIActivityIndicatorView(style:.medium)
+            if self.spinner == nil {
+                self.spinner = indicator
+                self.addSubview(indicator)
+            }
+            indicator.startAnimating()
+            self.position(scroll.bounds)
         }
     }
     func position(_ visible:CGRect) {
-        if picture.frame != bounds { picture.frame = bounds }
-        if picture.image != nil { return }
+        guard image == nil else { return }
+        indicateIfSlow()
+        guard spinner?.isAnimating == true || retry?.isHidden == false else { return }
         let box = frame.intersection(visible)
         let y = box.isNull ? bounds.midY : box.midY-frame.minY
-        spinner.center = CGPoint(x:bounds.midX,y:y)
-        retry.frame = CGRect(x:0,y:y-24,width:bounds.width,height:48)
+        spinner?.center = CGPoint(x:bounds.midX,y:y)
+        if let retry,!retry.isHidden { retry.frame = CGRect(x:0,y:y-24,width:bounds.width,height:48) }
     }
 }
 
@@ -174,7 +243,9 @@ struct PageCanvas:UIViewRepresentable {
     let tapEdges:Bool
     let allowDown:Bool
     let revision:Int
+    let measure:Bool
     let changed:(Spot,Bool)->Void
+    let traversed:(Spot)->Void
     let reachedEnd:(Edition)->Void
     let tap:()->Void
     let request:(Edition,Bool)->Void
@@ -192,6 +263,8 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     private var jumpTo:Spot?
     private var deferred:PageCanvas?
     private var active:[ReadingLane.Key:LeafView] = [:]
+    private var reusable = [LeafView]()
+    private var pendingSpot:Spot?
     private var cards:[ReadingLane.Key:ChapterCard] = [:]
     private var last:Spot?
     private var lastReady:Bool?
@@ -203,6 +276,36 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     private var moving:Bool { isDragging || isDecelerating || animatingTap }
     private var vertical:Bool { model.mode == 0 }
     private var closed = false
+    // Time only active gestures, and only on request. Timestamp gaps measure
+    // app-side display callbacks, not a claim about the panel's actual FPS.
+    private var displayLink:CADisplayLink?
+    private var gaps = ScrollGaps()
+    private var waitingForPixels = false
+    private func startSampling() {
+        guard model.measure,!Privacy.isOn,displayLink == nil,window != nil else { return }
+        gaps = ScrollGaps()
+        let link = CADisplayLink(target:self,selector:#selector(sample(_:)))
+        displayLink = link
+        link.add(to:.main,forMode:.common)
+    }
+    @objc private func sample(_ link:CADisplayLink) {
+        gaps.record(link.timestamp,waiting:waitingForPixels)
+    }
+    private func stopSampling() {
+        guard let link = displayLink else { return }
+        link.invalidate()
+        displayLink = nil
+        guard model.measure,gaps.samples >= 3,!Privacy.isOn else { return }
+        let title:StaticString = vertical ? "Лента · пауз длиннее 33 мс и максимальный интервал" :
+            "Горизонтально · пауз длиннее 33 мс и максимальный интервал"
+        EventLog.shared.write(.reader,title,code:gaps.stalls,duration:gaps.longestMS)
+        if gaps.waitMS > 0 { EventLog.shared.write(.reader,"Видимые страницы ожидали загрузки",duration:gaps.waitMS) }
+    }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stopSampling() }
+    }
+
 
     init(_ input:PageCanvas) {
         model = input
@@ -247,11 +350,12 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         model = input
         if backgroundColor != input.background { backgroundColor = input.background }
         if resize { dirty = true }
-        if jump { jumpTo = input.start; last = nil; animatingTap = false }
+        if jump { jumpTo = input.start; last = nil; pendingSpot = nil; animatingTap = false; stopSampling() }
+        if !input.measure && displayLink != nil { stopSampling() }
         if retry {
             requested.removeAll()
-            for page in active.values where page.picture.image == nil && page.source?.isFileURL == false {
-                page.fetch()
+            for page in active.values where page.image == nil && page.source?.isFileURL == false {
+                page.retryFetch()
             }
         }
         if resize || jump || retry || updateCards {
@@ -270,6 +374,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         let point = lane.clamp(target)
         guard point != contentOffset else { return }
         animatingTap = !UIAccessibility.isReduceMotionEnabled
+        if animatingTap { startSampling() }
         setContentOffset(point,animated:animatingTap)
     }
     @objc private func backSwipe() {
@@ -308,21 +413,25 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
             seek(CGPoint(x:((bounds.minX/bounds.width).rounded()+CGFloat(edge))*bounds.width,y:0))
         }
     }
-    func scrollViewWillBeginDragging(_ scrollView:UIScrollView) { animatingTap = false }
+    func scrollViewWillBeginDragging(_ scrollView:UIScrollView) { animatingTap = false; startSampling() }
     func scrollViewDidEndDragging(_ scrollView:UIScrollView,willDecelerate decelerate:Bool) {
         if !decelerate { settle() }
     }
     func scrollViewDidEndDecelerating(_ scrollView:UIScrollView) { settle() }
     func scrollViewDidEndScrollingAnimation(_ scrollView:UIScrollView) { animatingTap = false; settle() }
     private func settle() {
+        stopSampling()
         if let deferred { apply(deferred,settled:true) }
         setNeedsLayout()
     }
     func clear() {
+        stopSampling()
         closed = true
         delegate = nil
         deferred = nil
-        for v in active.values { v.work?.cancel(); v.removeFromSuperview() }
+        for v in active.values { v.recycle(); v.removeFromSuperview() }
+        for v in reusable { v.removeFromSuperview() }
+        reusable.removeAll()
         active.removeAll()
         for v in cards.values { v.removeFromSuperview() }
         cards.removeAll()
@@ -370,21 +479,22 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         let lower = vertical ? top : lane.index(bounds.minX)
         let upper = lane.index(vertical ? bounds.maxY-0.5 : bounds.maxX-0.5)
         let i = lane.focus(top:top,upper:upper,viewport:bounds)
-        let range = max(0,min(lower,upper)-2)...min(lane.cells.count-1,max(lower,upper)+2)
+        let range = PageWindow.range(first:lower,last:upper,count:lane.cells.count,keeping:rendered)
         // Do not allocate sets, walk the view hierarchy or rebuild frames on
         // every scroll tick. Reconcile only when the visible range changes.
         if rendered != range {
             rendered = range
             for key in Array(active.keys) where !range.contains(lane.indices[key] ?? -1) {
-                active[key]?.work?.cancel()
-                active.removeValue(forKey:key)?.removeFromSuperview()
+                if let old = active.removeValue(forKey:key) { recycle(old) }
             }
             for key in Array(cards.keys) where !range.contains(lane.indices[key] ?? -1) {
                 cards.removeValue(forKey:key)?.removeFromSuperview()
             }
             render(lane.cells[i])
-            for j in range where j != i { render(lane.cells[j]) }
+            for j in min(lower,upper)...max(lower,upper) where j != i { render(lane.cells[j]) }
+            for j in range where j < min(lower,upper) || j > max(lower,upper) { render(lane.cells[j]) }
         }
+        waitingForPixels = false
         for j in min(lower,upper)...max(lower,upper) {
             let item = lane.cells[j]
             if case let .boundary(info) = item.content {
@@ -394,22 +504,33 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
                         self.model.request(target,false)
                     }
                 }
-            } else if vertical,let view = active[item.content.key],view.picture.image == nil {
+            } else if let view = active[item.content.key],view.image == nil {
+                waitingForPixels = true
                 view.position(bounds)
             }
         }
         if !vertical && (moving || abs(lane.cells[i].frame.midX-bounds.midX) > 1) { return }
         let cell = lane.cells[i]
         guard case let .page(e,p,final) = cell.content else { return }
-        let ready = active[cell.content.key]?.picture.image != nil
+        let ready = active[cell.content.key]?.image != nil
         let fraction = vertical ? max(0,min(1,(bounds.minY-cell.frame.minY)/cell.frame.height)) : 0
         let spot = Spot(e.id,p.page,p.id,Double(fraction))
         let end = final && ready && (!vertical || bounds.maxY >= cell.frame.maxY-1)
         let reportEnd = end && lastEnd != e.id
         if !end { lastEnd = nil }
         if reportEnd { lastEnd = e.id }
+        // Keep the live scroll independent of SwiftUI, history and bookmark
+        // changes. Still count actual loaded pages and commit chapter edges.
+        if vertical,moving,last?.item == spot.item,!end,!final {
+            if ready,pendingSpot?.leaf != spot.leaf {
+                pendingSpot = spot
+                model.traversed(spot)
+            }
+            return
+        }
         let changed = last?.item != spot.item || last?.leaf != spot.leaf || lastReady != ready ||
                       (!moving && abs((last?.fraction ?? 0)-spot.fraction) > 0.0001)
+        pendingSpot = nil
         guard changed || reportEnd else { return }
         last = spot
         lastReady = ready
@@ -421,6 +542,13 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         }
     }
 
+    private func recycle(_ cell:LeafView) {
+        cell.recycle()
+        if reusable.count < 8 {
+            cell.isHidden = true
+            reusable.append(cell)
+        } else { cell.removeFromSuperview() }
+    }
     private func render(_ cell:ReadingLane.Cell) {
         let key = cell.content.key
         switch cell.content {
@@ -437,21 +565,25 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
             if card.frame != cell.frame { card.frame = cell.frame }
             card.configure(info,hint:target.flatMap{model.hints[$0.id]})
         case let .page(_,leaf,_):
+            let width = PageWindow.width(bounds.size,scale:traitCollection.displayScale,ratio:leaf.ratio,vertical:vertical)
             if let old = active[key],old.source == leaf.url {
-                if old.frame != cell.frame { old.frame = cell.frame; old.position(bounds) }
-                else if vertical && old.picture.image == nil { old.position(bounds) }
+                if old.frame != cell.frame {
+                    old.frame = cell.frame
+                    old.position(bounds)
+                }
                 return
             }
-            active[key]?.work?.cancel()
-            active[key]?.removeFromSuperview()
-            let v = LeafView(frame:cell.frame)
-            v.source = leaf.url
-            v.resolution = min(2000,bounds.width*traitCollection.displayScale)
-            v.onLoad = { [weak self] in self?.setNeedsLayout() }
+            if let old = active.removeValue(forKey:key) { recycle(old) }
+            let v = reusable.popLast() ?? LeafView(frame:cell.frame)
+            v.frame = cell.frame
+            v.isHidden = false
+            if v.superview == nil { addSubview(v) }
+            v.onLoad = { [weak self,weak v] in
+                guard let self,let v,self.bounds.intersects(v.frame) else { return }
+                self.setNeedsLayout()
+            }
             active[key] = v
-            addSubview(v)
-            v.position(bounds)
-            v.fetch()
+            v.configure(leaf.url,width:width,visible:bounds.intersects(cell.frame))
         }
     }
 }

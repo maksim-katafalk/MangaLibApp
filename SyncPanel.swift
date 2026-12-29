@@ -64,7 +64,7 @@ struct SyncPanel:View {
         if folder {
             Button { choosing = true } label: {
                 HStack {
-                    Label(label.isEmpty ? "Выбрать папку" : label,systemImage:"folder")
+                    AccentRow(label.isEmpty ? "Выбрать папку" : label,systemImage:"folder")
                     Spacer()
                     Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                 }.contentShape(Rectangle())
@@ -76,9 +76,9 @@ struct SyncPanel:View {
                 Button("Отключить Google",systemImage:"rectangle.portrait.and.arrow.right",role:.destructive) { confirmDisconnect = true }
             } label: {
                 HStack {
-                    Label("Google подключён",systemImage:"checkmark.circle.fill")
+                    AccentRow("Google подключён",systemImage:"checkmark.circle.fill")
                     Spacer()
-                    Image(systemName:"ellipsis.circle").foregroundStyle(.secondary)
+                    Image(systemName:"ellipsis.circle").foregroundStyle(Accent.color(accent))
                 }.contentShape(Rectangle())
             }
         } else {
@@ -150,7 +150,7 @@ struct SyncPanel:View {
                     ForEach(availableVersions,id:\.self) { name in
                         Button { candidate = name } label: {
                             HStack {
-                                Label(title(name),systemImage:"clock.arrow.circlepath")
+                                AccentRow(title(name),systemImage:"clock.arrow.circlepath")
                                 Spacer()
                                 Image(systemName:"arrow.uturn.backward").foregroundStyle(.secondary)
                             }.contentShape(Rectangle())
@@ -184,7 +184,7 @@ struct SyncPanel:View {
                     Picker("Где хранить",selection:$folder) {
                         Text("Google Drive").tag(false)
                         Text("Папка").tag(true)
-                    }
+                    }.foregroundStyle(Accent.color(accent))
                     connection
                 }
             } footer: {
@@ -214,9 +214,9 @@ struct SyncPanel:View {
                 Section {
                     NavigationLink { saved } label: {
                         HStack {
-                            Text("Сохранённые версии")
+                            Text("Сохранённые версии").foregroundStyle(Accent.color(accent))
                             Spacer()
-                            Text(String(availableVersions.count)).foregroundStyle(.secondary).monospacedDigit()
+                            Text(String(availableVersions.count)).foregroundStyle(Accent.color(accent)).monospacedDigit()
                         }
                     }.disabled(store.busy)
                 } footer: {

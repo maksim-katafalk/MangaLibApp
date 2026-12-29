@@ -341,7 +341,7 @@ struct QuickDownloads:View {
                 Button { prepare(chosen) } label: {
                     Label("Скачать выбранные · \(chosen.count)",systemImage:"arrow.down.to.line")
                         .font(.headline).frame(maxWidth:.infinity).padding(.vertical,6)
-                }.buttonStyle(.borderedProminent).tint(Accent.fill(accent)).foregroundStyle(.black).disabled(chosen.isEmpty)
+                }.buttonStyle(.borderedProminent).tint(Accent.fill(accent)).foregroundStyle(Accent.ink(accent)).disabled(chosen.isEmpty)
                     .padding(.horizontal).padding(.vertical,8).background(.ultraThinMaterial)
             }
             .alert("Скачать главы (\(confirm.count))?",isPresented:$confirmOpen) {

@@ -49,11 +49,12 @@ cat > "$app/Info.plist" <<EOF
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>CFBundleDevelopmentRegion</key><string>ru</string>
 <key>CFBundleExecutable</key><string>MangaLib</string>
+<key>CADisableMinimumFrameDurationOnPhone</key><true/>
 <key>CFBundleDisplayName</key><string>MangaLib</string>
 <key>CFBundleName</key><string>MangaLib</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.9.4</string>
+<key>CFBundleShortVersionString</key><string>0.9.5</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
@@ -116,7 +117,7 @@ cat > build/Progress.plist <<EOF
 <key>CFBundleName</key><string>MangaLibProgress</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp.Progress</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleShortVersionString</key><string>0.9.4</string>
+<key>CFBundleShortVersionString</key><string>0.9.5</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
@@ -128,7 +129,31 @@ xcodebuild -quiet -project build/Progress.xcodeproj -target MangaLibProgress -co
   -sdk iphoneos -arch arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
   CONFIGURATION_BUILD_DIR="$PWD/build/products" OBJROOT="$PWD/build/objects" build
 ditto build/products/MangaLibProgress.appex "$widget"
-build/IconTool "$app"
+build/IconTool "$app" build/Icons.xcassets
+xcrun --sdk iphoneos actool build/Icons.xcassets --compile "$app" \
+  --platform iphoneos --minimum-deployment-target 18.0 --target-device iphone --target-device ipad \
+  --app-icon AppIcon --alternate-app-icon Noir --alternate-app-icon Paper \
+  --alternate-app-icon Ember --alternate-app-icon Sun --alternate-app-icon Classic \
+  --standalone-icon-behavior all --output-partial-info-plist build/IconInfo.plist \
+  --output-format human-readable-text --warnings --notices
+python3 - "$app" <<'PYICON'
+from pathlib import Path
+import plistlib,sys
+app = Path(sys.argv[1])
+catalog = plistlib.loads(Path("build/IconInfo.plist").read_bytes())
+assert (app/"Assets.car").stat().st_size > 0
+for platform in ("CFBundleIcons","CFBundleIcons~ipad"):
+    group = catalog[platform]
+    assert group["CFBundlePrimaryIcon"]["CFBundleIconName"] == "AppIcon", group
+    alts = group["CFBundleAlternateIcons"]
+    for key in ["Noir","Paper","Ember","Sun","Classic"]:
+        assert alts[key]["CFBundleIconName"] == key, alts
+        assert any(list(app.glob(base+"*.png")) for base in alts[key]["CFBundleIconFiles"]), alts[key]
+    print("System icons verified",platform,alts["Noir"])
+info = plistlib.loads((app/"Info.plist").read_bytes())
+info.update(catalog)
+(app/"Info.plist").write_bytes(plistlib.dumps(info))
+PYICON
 for key in Icon Noir Paper Ember Sun Classic; do
   cp "$app/Preview-$key.png" "$widget/Preview-$key.png"
   cmp "$widget/Preview-$key.png" "$app/${key}60@3x.png"

@@ -340,6 +340,36 @@ enum ReaderEdges {
             }
         }
         print("Partial swipes across both sides of the divider passed in LTR and RTL")
+        for reverse in [false,true] {
+            var window:ClosedRange<Int>?
+            var changes = 0
+            let pages = Array(0...75) + Array((0...74).reversed())
+            for pageNumber in pages {
+                let first = reverse ? 75-pageNumber : pageNumber
+                for d in [0,1,0,1,0,1] {
+                    let last = min(75,max(0,first + (reverse ? -d : d)))
+                    let next = PageWindow.range(first:first,last:last,count:76,keeping:window)
+                    if next != window { changes += 1 }
+                    precondition(next.contains(first) && next.contains(last))
+                    precondition(next.contains(max(0,min(first,last)-1)) && next.contains(min(75,max(first,last)+1)))
+                    precondition(next.lowerBound >= 0 && next.upperBound < 76 && next.count <= 6)
+                    window = next
+                }
+            }
+            precondition(changes < 110)
+        }
+        precondition(PageWindow.range(first:0,last:0,count:1,keeping:nil) == 0...0)
+        precondition(PageWindow.width(screen,scale:3,ratio:30,vertical:false) == 86)
+        precondition(PageWindow.width(screen,scale:3,ratio:30,vertical:true) == 1179)
+        print("Stable page windows, reversal, buffer limit and display resolution checks passed")
+        var samples = ScrollGaps()
+        samples.record(0,waiting:false)
+        samples.record(0.008,waiting:true)
+        samples.record(0.025,waiting:false)
+        samples.record(0.075,waiting:false)
+        samples.record(4,waiting:false)
+        precondition(samples.stalls == 1 && samples.samples == 3 && samples.longestMS == 50 && samples.waitMS == 17)
+        print("Scroll timing and image wait accounting passed")
         var short = page
         short["height"] = 345
         let tiny = Leaf(short,index:0,item:123)!
@@ -580,5 +610,43 @@ struct ReadingLane {
         let local = offset.y-prior.frame.minY
         let delta = frame.height == prior.frame.height ? local : local*frame.height/max(1,prior.frame.height)
         return clamp(CGPoint(x:0,y:frame.minY+delta))
+    }
+}
+
+// Keep a spare page on both sides. Partial drags that expose and hide the
+// same neighbour should not continuously create and discard page resources.
+enum PageWindow {
+    static func range(first:Int,last:Int,count:Int,keeping previous:ClosedRange<Int>?) -> ClosedRange<Int> {
+        let low = min(first,last),high = max(first,last)
+        if let previous,previous.upperBound < count,
+           previous.lowerBound <= max(0,low-1),previous.upperBound >= min(count-1,high+1),
+           previous.lowerBound >= low-3,previous.upperBound <= high+3 {
+            return previous
+        }
+        return max(0,low-2)...min(count-1,high+2)
+    }
+    static func width(_ size:CGSize,scale:CGFloat,ratio:Double,vertical:Bool) -> CGFloat {
+        let visible = vertical ? size.width : min(size.width,size.height/max(0.001,CGFloat(ratio)))
+        return min(2000,max(1,ceil(visible*scale)))
+    }
+}
+
+struct ScrollGaps {
+    private var last:Double?
+    private var wait:Double = 0
+    private var pending = false
+    private(set) var samples = 0
+    private(set) var stalls = 0
+    private(set) var longestMS = 0
+    var waitMS:Int { Int((wait*1000).rounded()) }
+    mutating func record(_ time:Double,waiting:Bool) {
+        defer { last = time; pending = waiting }
+        guard let last else { return }
+        let interval = time-last
+        guard interval > 0,interval < 2 else { return }
+        samples += 1
+        if interval > 1.0/30.0 + 0.0005 { stalls += 1 }
+        longestMS = max(longestMS,Int((interval*1000).rounded()))
+        if pending { wait += interval }
     }
 }

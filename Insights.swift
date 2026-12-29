@@ -180,7 +180,7 @@ struct InsightsView:View {
                         Spacer()
                         Menu {
                             Picker("Год",selection:$year) { ForEach(years,id:\.self){ y in Text(String(y)).tag(y) } }
-                        } label: { Text(String(year)); Image(systemName:"chevron.down") }
+                        } label: { Text(String(year)).foregroundStyle(tint); Image(systemName:"chevron.down").foregroundStyle(tint) }
                     }.padding(.top,12)
                     timeline(totals)
                     HStack(spacing:8) {
@@ -194,7 +194,7 @@ struct InsightsView:View {
                 if !privacy { TransferStats(owner:api.owner,log:$log).id(api.owner) }
                 if let uid = api.user {
                     NavigationLink { StatisticsView(uid:uid) } label: {
-                        HStack { Label("Статистика MangaLib",systemImage:"chart.bar"); Spacer(); Image(systemName:"chevron.right") }.padding().background(surface,in:RoundedRectangle(cornerRadius:13))
+                        HStack { AccentRow("Статистика MangaLib",systemImage:"chart.bar"); Spacer(); Image(systemName:"chevron.right") }.padding().background(surface,in:RoundedRectangle(cornerRadius:13))
                     }
                 }
                 if !privacy && !log.days.isEmpty {

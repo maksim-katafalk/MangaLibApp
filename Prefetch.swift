@@ -4,6 +4,60 @@ import Foundation
 import ImageIO
 import CryptoKit
 
+// File writes and directory enumeration never occupy the actor that serves
+// visible images. The writer also orders an explicit clear after prior writes.
+private final class PageDisk:@unchecked Sendable {
+    private let writer = DispatchQueue(label:"MangaLib.PageDisk",qos:.utility)
+    let folder = URL.cachesDirectory.appendingPathComponent("Reader",isDirectory:true)
+    private let fs = FileManager.default
+    private var bytesSinceTrim = 0
+    init() {
+        try? fs.createDirectory(at:folder,withIntermediateDirectories:true)
+    }
+    func write(_ data:Data,to url:URL) {
+        writer.async { [self] in
+            guard !Privacy.isOn else { return }
+            do { try data.write(to:url,options:.atomic) } catch { return }
+            bytesSinceTrim += data.count
+            if bytesSinceTrim >= 16*1024*1024 { trim() }
+        }
+    }
+    func touch(_ url:URL) {
+        writer.async { [self] in try? fs.setAttributes([.modificationDate:Date()],ofItemAtPath:url.path) }
+    }
+    func clear() async {
+        await withCheckedContinuation { (done:CheckedContinuation<Void,Never>) in
+            writer.async { [self] in
+                for file in files() { try? fs.removeItem(at:file.0) }
+                bytesSinceTrim = 0
+                done.resume()
+            }
+        }
+    }
+    func size() async -> Int {
+        await withCheckedContinuation { done in
+            writer.async { [self] in done.resume(returning:files().reduce(0){$0+$1.1}) }
+        }
+    }
+    private func files() -> [(URL,Int,Date)] {
+        let keys:Set<URLResourceKey> = [.fileSizeKey,.contentModificationDateKey]
+        let urls = (try? fs.contentsOfDirectory(at:folder,includingPropertiesForKeys:Array(keys))) ?? []
+        return urls.compactMap { url in
+            guard let props = try? url.resourceValues(forKeys:keys) else { return nil }
+            return (url,props.fileSize ?? 0,props.contentModificationDate ?? .distantPast)
+        }
+    }
+    private func trim() {
+        let found = files().sorted{$0.2 < $1.2}
+        var bytes = found.reduce(0){$0 + $1.1}
+        for item in found where bytes > 384*1024*1024 {
+            try? fs.removeItem(at:item.0)
+            bytes -= item.1
+        }
+        bytesSinceTrim = 0
+    }
+}
+
 actor PageBytes {
     static let shared = PageBytes()
     private var credits = [URL:Bool]()
@@ -22,42 +76,23 @@ actor PageBytes {
             pending.removeValue(forKey:key)
         }
     }
-    private let folder = URL.cachesDirectory.appendingPathComponent("Reader",isDirectory:true)
-    private let fs = FileManager.default
-    private var bytesSinceTrim = 0
+    private let disk = PageDisk()
+    private var clearing = 0
     private var generation = 0
-    init() {
-        ram.totalCostLimit = 72 * 1024 * 1024
-        try? fs.createDirectory(at:folder,withIntermediateDirectories:true)
-    }
+    init() { ram.totalCostLimit = 72 * 1024 * 1024 }
     private func cacheFile(_ url:URL) -> URL {
         let hash = SHA256.hash(data:Data(url.absoluteString.utf8)).map{String(format:"%02x",$0)}.joined()
-        return folder.appendingPathComponent(hash)
+        return disk.folder.appendingPathComponent(hash)
     }
-    private func files() -> [(URL,Int,Date)] {
-        let keys:Set<URLResourceKey> = [.fileSizeKey,.contentModificationDateKey]
-        let urls = (try? fs.contentsOfDirectory(at:folder,includingPropertiesForKeys:Array(keys))) ?? []
-        return urls.compactMap { url in
-            guard let props = try? url.resourceValues(forKeys:keys) else { return nil }
-            return (url,props.fileSize ?? 0,props.contentModificationDate ?? .distantPast)
-        }
-    }
-    func size() -> Int { files().reduce(0){$0 + $1.1} }
-    func trim() {
-        let found = files().sorted{$0.2 < $1.2}
-        var bytes = found.reduce(0){$0 + $1.1}
-        for item in found where bytes > 384*1024*1024 {
-            try? fs.removeItem(at:item.0)
-            bytes -= item.1
-        }
-        bytesSinceTrim = 0
-    }
-    func clear() {
+    func size() async -> Int { await disk.size() }
+    func clear() async {
         generation += 1
         Artwork.opening.removeAllObjects()
         ram.removeAllObjects()
         credits.removeAll()
-        for file in files() { try? fs.removeItem(at:file.0) }
+        clearing += 1
+        await disk.clear()
+        clearing -= 1
     }
     func releaseMemory() {
         Artwork.opening.removeAllObjects()
@@ -67,15 +102,17 @@ actor PageBytes {
         Artwork.http.configuration.urlCache?.removeAllCachedResponses()
     }
     func get(_ url:URL,wifiOnly:Bool = false) async throws -> Data {
+        try Task.checkCancellation()
         if url.isFileURL { return try Data(contentsOf:url,options:.mappedIfSafe) }
         if let data = ram.object(forKey:url as NSURL) { return data as Data }
         let key = Fetch(url:url,wifi:wifiOnly,revision:Routes.shared.epoch)
         if let task = pending[key]?.task { return try await task.value }
         let epoch = generation
-        let retain = !Privacy.isOn && Leaf.location(url.absoluteString) != nil
+        let retain = clearing == 0 && !Privacy.isOn && Leaf.location(url.absoluteString) != nil
         let path = cacheFile(url)
         if retain, let bytes = try? Data(contentsOf:path,options:.mappedIfSafe) {
-            try? fs.setAttributes([.modificationDate:Date()],ofItemAtPath:path.path)
+            disk.touch(path)
+            ram.setObject(bytes as NSData,forKey:url as NSURL,cost:bytes.count)
             return bytes
         }
         let task = Task<Data,Error> {
@@ -95,25 +132,18 @@ actor PageBytes {
         if epoch == generation {
             ram.setObject(bytes as NSData,forKey:url as NSURL,cost:bytes.count)
             if retain && !Privacy.isOn {
-                try? bytes.write(to:path,options:.atomic)
-                bytesSinceTrim += bytes.count
-                if bytesSinceTrim >= 16*1024*1024 { trim() }
+                disk.write(bytes,to:path)
             }
         }
         return bytes
     }
-    nonisolated static func warm(_ pages:[Leaf],from page:Int) async {
+    // The visible viewport owns the first requests. Only use one additional
+    // connection to warm the next few pages, never an entire chapter.
+    nonisolated static func warm(_ pages:[Leaf],from page:Int,wifiOnly:Bool) async {
         let pivot = PageRules.index(pages,at:page)
-        let order = Array(pages.dropFirst(pivot)) + Array(pages.prefix(pivot).reversed())
-        await withTaskGroup(of:Void.self) { group in
-            for lane in 0..<3 {
-                group.addTask {
-                    for i in stride(from:lane,to:order.count,by:3) {
-                        guard !Task.isCancelled else { return }
-                        _ = try? await PageBytes.shared.get(order[i].url)
-                    }
-                }
-            }
+        for leaf in pages.dropFirst(pivot+2).prefix(5) {
+            guard !Task.isCancelled,!Privacy.isOn else { return }
+            _ = try? await PageBytes.shared.get(leaf.url,wifiOnly:wifiOnly)
         }
     }
     nonisolated static func credit(_ leaf:Leaf,wifiOnly:Bool = false) async -> Bool {
@@ -218,7 +248,7 @@ actor PageBytes {
         stopWarming()
         warming = id
         warm = Task(priority:.utility) { [weak self] in
-            for (index,leaf) in pages.enumerated() {
+            for (index,leaf) in pages.prefix(3).enumerated() {
                 guard !Task.isCancelled,self?.warming == id,owner == api.owner,!Privacy.isOn,
                       !wifi || Shelf.shared.wireless else { return }
                 if index == 0 {

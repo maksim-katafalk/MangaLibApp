@@ -59,7 +59,7 @@ struct TransferStats:View {
                 Button { importing = true } label: { Label("Объединить из файла",systemImage:"square.and.arrow.down") }
                 if !notice.isEmpty { Text(notice).font(.footnote).foregroundStyle(.secondary) }
             }.padding(.top,10)
-        } label: { Label("Перенос статистики",systemImage:"arrow.left.arrow.right").foregroundStyle(.tint) }
+        } label: { AccentRow("Перенос статистики",systemImage:"arrow.left.arrow.right").foregroundStyle(.tint) }
         .padding().background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:13))
         .fileExporter(isPresented:$exporting,document:document,contentType:.json,defaultFilename:"MangaLib-Stats") { result in
             if case .failure = result { notice = "Не удалось сохранить файл." }

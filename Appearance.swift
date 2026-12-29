@@ -1,16 +1,102 @@
 import SwiftUI
 
-// The native switch has a white thumb. Use a neutral track for the
-// monochrome accent and keep the original label, state and accessibility.
+// Bind to the preference in actual views (including pushed destinations and sheets).
+struct AccentRow:View {
+    @AppStorage("accent") private var index = Accent.standard
+    let title:String
+    let systemImage:String
+    init(_ title:String,systemImage:String) {
+        self.title = title
+        self.systemImage = systemImage
+    }
+    var body:some View {
+        let color = Accent.color(index)
+        Label { Text(title).foregroundStyle(color) } icon: {
+            Image(systemName:systemImage).symbolRenderingMode(.monochrome).foregroundStyle(color)
+        }
+    }
+}
+
 struct AccentSwitchStyle:ToggleStyle {
+    func makeBody(configuration:Configuration) -> some View {
+        AccentSwitch(configuration:configuration)
+    }
+}
+private struct AccentSwitch:View {
+    let configuration:ToggleStyleConfiguration
     @AppStorage("accent") private var index = Accent.standard
     @Environment(\.colorScheme) private var scheme
-    func makeBody(configuration:Configuration) -> some View {
+    var body:some View {
         let color = Accent.color(index)
-        let mono = Color(white:scheme == .dark ? 0.56 : 0.21)
-        return Toggle(isOn:configuration.$isOn) {
+        // The native white thumb needs a distinct track for the monochrome accent.
+        let mono = Color(white:scheme == .dark ? 0.54 : 0.21)
+        Toggle(isOn:configuration.$isOn) {
             configuration.label.foregroundStyle(color)
         }.toggleStyle(.switch).tint(index == 0 ? mono : color)
+    }
+}
+
+// Use a local native control. UIAppearance would also recolor system pickers.
+struct AccentSegments<Choice:Hashable>:UIViewRepresentable {
+    private let title:String
+    @Binding private var selection:Choice
+    private let items:[(String,Choice)]
+    @AppStorage("accent") private var accent = Accent.standard
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var enabled
+    init(_ title:String,selection:Binding<Choice>,items:[(String,Choice)]) {
+        self.title = title
+        self._selection = selection
+        self.items = items
+    }
+    func makeUIView(context:Context) -> UISegmentedControl {
+        let control = UISegmentedControl(items:items.map{$0.0})
+        control.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        control.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        return control
+    }
+    func sizeThatFits(_ proposal:ProposedViewSize,uiView:UISegmentedControl,context:Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else { return nil }
+        return CGSize(width:width,height:max(uiView.intrinsicContentSize.height,34))
+    }
+    @MainActor final class Coordinator {
+        var action:UIAction?
+        var apply:((Int)->Void)?
+        var palette:Int?
+        var scheme:ColorScheme?
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func updateUIView(_ control:UISegmentedControl,context:Context) {
+        let driver = context.coordinator
+        if driver.action == nil {
+            let handler = UIAction { [weak driver] event in
+                guard let sender = event.sender as? UISegmentedControl else { return }
+                driver?.apply?(sender.selectedSegmentIndex)
+            }
+            control.addAction(handler,for:.valueChanged)
+            driver.action = handler
+        }
+        driver.apply = { [items, binding = $selection] i in
+            if items.indices.contains(i), binding.wrappedValue != items[i].1 { binding.wrappedValue = items[i].1 }
+        }
+        if control.numberOfSegments != items.count {
+            control.removeAllSegments()
+            for (i,item) in items.enumerated() { control.insertSegment(withTitle:item.0,at:i,animated:false) }
+        } else {
+            for (i,item) in items.enumerated() where control.titleForSegment(at:i) != item.0 { control.setTitle(item.0,forSegmentAt:i) }
+        }
+        let selected = items.firstIndex(where:{$0.1 == selection}) ?? UISegmentedControl.noSegment
+        if control.selectedSegmentIndex != selected { control.selectedSegmentIndex = selected }
+        control.isEnabled = enabled
+        control.accessibilityLabel = title
+        if driver.palette != accent || driver.scheme != scheme {
+            driver.palette = accent
+            driver.scheme = scheme
+            let traits = UITraitCollection(userInterfaceStyle:scheme == .dark ? .dark : .light)
+            control.selectedSegmentTintColor = UIColor(Accent.fill(accent)).resolvedColor(with:traits)
+            control.setTitleTextAttributes([.foregroundColor:UIColor.label],for:.normal)
+            control.setTitleTextAttributes([.foregroundColor:UIColor(Accent.ink(accent)).resolvedColor(with:traits)],for:.selected)
+        }
     }
 }
 
@@ -120,6 +206,7 @@ enum PaperColor {
 }
 
 private struct ReaderPreferences:View {
+    @AppStorage("accent") private var accent = Accent.standard
     @AppStorage("reader.background") private var paper = 0
     @AppStorage("reader.gap") private var gap = 0
     @AppStorage("reader.tapEdges") private var edges = false
@@ -134,12 +221,12 @@ private struct ReaderPreferences:View {
                 Text("Чёрный").tag(1)
                 Text("Графитовый").tag(2)
                 Text("Белый").tag(3)
-            }
+            }.foregroundStyle(Accent.color(accent))
             if mode == 0 {
                 Picker("Промежуток",selection:$gap) {
                     Text("Без отступа").tag(0)
                     ForEach([4,8,16],id:\.self) { value in Text("\(value) пт").tag(value) }
-                }
+                }.foregroundStyle(Accent.color(accent))
             }
             Toggle("Счётчик страниц",isOn:$counter)
             Toggle("Скрывать панели при открытии",isOn:$startHidden)
@@ -222,7 +309,7 @@ struct ReadingLayoutOptions:View {
             Section {
                 Toggle("Предзагрузка следующей главы",isOn:Binding(get:{!noPrefetch},set:{noPrefetch = !$0}))
             } footer: {
-                Text("После открытия первой страницы следующая глава начнёт загружаться в кеш. Предзагрузка расходует трафик и отключена при чтении офлайн и в приватном режиме.")
+                Text("Во время чтения приложение заранее загрузит первые три страницы следующей главы. Предзагрузка расходует трафик и отключена при чтении офлайн и в приватном режиме.")
             }
         }
         .toggleStyle(AccentSwitchStyle())
@@ -238,13 +325,20 @@ struct WindowAccent:UIViewRepresentable {
     @Environment(\.colorScheme) var scheme
     final class Anchor:UIView {
         var accent:UIColor = .label
+        var lastIndex:Int?
+        var lastTab:Int?
+        var lastScheme:ColorScheme?
         override func didMoveToWindow() { super.didMoveToWindow(); apply() }
         func apply() {
             guard let window else { return }
             window.tintColor = accent
             func visit(_ controller:UIViewController) {
                 if let tabs = controller as? UITabBarController { tabs.tabBar.tintColor = accent }
+                if let nav = controller as? UINavigationController { nav.navigationBar.tintColor = accent }
                 for child in controller.children { visit(child) }
+                if let presented = controller.presentedViewController, presented.presentingViewController === controller {
+                    visit(presented)
+                }
             }
             if let root = window.rootViewController { visit(root) }
         }
@@ -256,6 +350,10 @@ struct WindowAccent:UIViewRepresentable {
     }
     func updateUIView(_ uiView:Anchor,context:Context) {
         let traits = UITraitCollection(userInterfaceStyle:scheme == .dark ? .dark : .light)
+        guard uiView.lastIndex != index || uiView.lastTab != tab || uiView.lastScheme != scheme else { return }
+        uiView.lastIndex = index
+        uiView.lastTab = tab
+        uiView.lastScheme = scheme
         uiView.accent = UIColor(Accent.color(index)).resolvedColor(with:traits)
         DispatchQueue.main.async { [weak uiView] in uiView?.apply() }
     }

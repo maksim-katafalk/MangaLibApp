@@ -270,7 +270,7 @@ struct Contents:View {
                     Text((local?.item != e.id && mark?.item != e.id ? "Читать" : "Продолжить") + " · \(e.title)")
                         .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
                         .frame(maxWidth:.infinity,minHeight:46)
-                        .foregroundStyle(Color.black).background(Accent.fill(accent),in:RoundedRectangle(cornerRadius:14,style:.continuous))
+                        .foregroundStyle(Accent.ink(accent)).background(Accent.fill(accent),in:RoundedRectangle(cornerRadius:14,style:.continuous))
                 }.buttonStyle(.plain)
             }
             if localOnly {
@@ -492,6 +492,7 @@ struct Reader:View {
     @AppStorage("reader.chapterArrows") private var arrows = false
     @State private var returningToEnd = false
     @State private var writeback:Task<Void,Never>?
+    @AppStorage("debug.scrollTiming") private var scrollTiming = false
     @AppStorage("debug.readerTiming") private var showTiming = false
     @AppStorage("reader.noBackSwipe") private var noBackSwipe = false
     @State private var began:TimeInterval = 0
@@ -569,6 +570,12 @@ struct Reader:View {
         record(p,e)
         if offline { Task { await OfflineSync.shared.drain(api) } }
         else { writer.flush(api,book,$mark) }
+    }
+    // Called at most once per crossed page during continuous scrolling.
+    // The meter has no published properties, so this cannot re-layout SwiftUI.
+    func traversed(_ place:Spot) {
+        guard alive,owner == api.owner,!incognito,phase == .active else { return }
+        meter.observe(owner,book.id,place)
     }
     func change(_ place:Spot,_ loaded:Bool) {
         guard alive,owner == api.owner,let chapter = stream.chapters.first(where:{$0.edition.id == place.item}) else { return }
@@ -778,10 +785,10 @@ struct Reader:View {
             guard !incognito,api.online == true,let url = book.cover else { return }
             await CoverCache.shared.warm([url],maxRequests:1,wifi:DownloadPolicy.wifiOnly)
         }
-        .task(id:current?.token) {
-            if let first = leaves.first,!first.url.isFileURL {
-                await PageBytes.warm(leaves,from:spot.page)
-            }
+        .task(id:"\(startedReading ?? -1).\(spot.page/3).\(incognito).\(phase == .active).\(wifiOnly && !canPrefetch)",priority:.utility) {
+            guard let startedReading,startedReading == spot.item,phase == .active,
+                  !incognito,!offline,(!wifiOnly || canPrefetch),let first = leaves.first,!first.url.isFileURL else { return }
+            await PageBytes.warm(visible,from:spot.page,wifiOnly:wifiOnly)
         }
         .task(id:"\(edition?.id ?? 0).\(leaves.first?.id ?? 0).\(filter)") {
             guard let chapter = current,filter,chapter.pages.count > 1 else {
@@ -861,7 +868,7 @@ struct Reader:View {
                            mode:mode,start:spot,jump:jump,background:PaperColor.resolve(paper),
                            gap:mode == 0 ? CGFloat(min(16,max(0,gap))) : 0,
                            tapEdges:edges,allowDown:!noBackSwipe,revision:api.online == true ? api.network.revision : 0,
-                           changed:change,reachedEnd:reachedEnd,tap:{bars.toggle()},request:requestEdge)
+                           measure:scrollTiming && !incognito,changed:change,traversed:traversed,reachedEnd:reachedEnd,tap:{bars.toggle()},request:requestEdge)
                     .id(mode).ignoresSafeArea()
             }
             if loading || checkingFirst { ProgressView().padding(20).background(.regularMaterial,in:Capsule()) }

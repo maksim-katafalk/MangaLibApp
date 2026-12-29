@@ -47,11 +47,7 @@ struct StatisticsView:View {
     var body:some View {
         List {
             if let stats {
-                Picker("Период",selection:$key) {
-                    ForEach(options.indices,id:\.self) { i in
-                        if stats.periods[options[i]] != nil { Text(labels[i]).tag(options[i]) }
-                    }
-                }.pickerStyle(.segmented)
+                AccentSegments("Период",selection:$key,items:options.indices.filter{ stats.periods[options[$0]] != nil }.map{ (labels[$0],options[$0]) })
                 if let value = stats.periods[key] { graph(value) }
             }
             if busy { ProgressView() }
