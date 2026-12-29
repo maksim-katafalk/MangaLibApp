@@ -129,7 +129,7 @@ struct TitleButtons:View {
             do {
                 let fresh = try await api.addToLibrary(book,folder:folder,uid:uid)
                 if api.user == uid { mark = fresh }
-            } catch { error = api.explain(error) }
+            } catch { self.error = api.explain(error) }
         }
     }
     @ViewBuilder private var bookmark:some View {
