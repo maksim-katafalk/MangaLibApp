@@ -8,26 +8,62 @@ struct AvatarCrop:Equatable {
     var turns = 0
     var reflected = false
     var scale:CGFloat = 1
+    // Both displacements use the crop diameter as the unit. Offset is the
+    // image centre relative to the aperture, never relative to the screen.
     var offset = CGSize.zero
-    func limit(_ size:CGSize) -> CGFloat { min(8,max(1,min(size.width,size.height)/120)) }
-    func imageSize(_ source:CGSize,side:CGFloat) -> CGSize {
-        let factor = side * scale / min(source.width,source.height)
-        return CGSize(width:source.width*factor,height:source.height*factor)
+    var aperture = CGSize.zero
+    static let diameter:CGFloat = 0.78
+    func circle(_ side:CGFloat) -> CGRect {
+        let d = side * Self.diameter
+        return CGRect(x:(side-d)/2 + aperture.width*d,y:(side-d)/2 + aperture.height*d,width:d,height:d)
     }
-    func adjusted(_ source:CGSize,magnification:CGFloat = 1,drag:CGSize = .zero) -> AvatarCrop {
+    func limit(_ size:CGSize) -> CGFloat { min(8,max(1,min(size.width,size.height)/120)) }
+    private func pixelSide(_ size:CGSize) -> CGFloat {
+        max(1,(min(size.width,size.height)/scale).rounded())
+    }
+    func adjusted(_ source:CGSize,magnification:CGFloat = 1,drag:CGSize = .zero,anchor:CGSize = .zero) -> AvatarCrop {
         var next = self
         next.scale = min(limit(source),max(1,scale*magnification))
-        let ratio = next.scale/scale
-        let image = next.imageSize(source,side:1)
-        let horizontal = turns % 2 == 0 ? image.width : image.height
-        let vertical = turns % 2 == 0 ? image.height : image.width
+        let side = next.pixelSide(source)
+        let ratio = pixelSide(source)/side
+        let horizontal = (turns % 2 == 0 ? source.width : source.height)/side
+        let vertical = (turns % 2 == 0 ? source.height : source.width)/side
         func clamp(_ value:CGFloat,_ extent:CGFloat) -> CGFloat {
             let bound = max(0,(extent-1)/2)
             return min(bound,max(-bound,value))
         }
-        next.offset = CGSize(width:clamp(offset.width*ratio+drag.width,horizontal),
-                             height:clamp(offset.height*ratio+drag.height,vertical))
+        next.offset = CGSize(width:clamp(offset.width*ratio+anchor.width*(1-ratio)+drag.width,horizontal),
+                             height:clamp(offset.height*ratio+anchor.height*(1-ratio)+drag.height,vertical))
         return next
+    }
+    func movingCircle(_ source:CGSize,by delta:CGSize) -> Self {
+        let margin = (1/Self.diameter-1)/2
+        let dx = min(margin,max(-margin,aperture.width+delta.width))-aperture.width
+        let dy = min(margin,max(-margin,aperture.height+delta.height))-aperture.height
+        // Stop at the edge of the photo, even if the screen has room left.
+        var next = adjusted(source,drag:CGSize(width:-dx,height:-dy))
+        next.aperture = CGSize(width:aperture.width+offset.width-next.offset.width,
+                               height:aperture.height+offset.height-next.offset.height)
+        return next
+    }
+    // Project the visible square back into oriented source pixels. The
+    // preview, confirmation thumbnail and JPEG use this exact integral rect.
+    func pixels(_ source:CGSize) -> CGRect {
+        let side = pixelSide(source)
+        var x = reflected ? -offset.width : offset.width
+        var y = offset.height
+        for _ in 0..<turns { (x,y) = (y,-x) }
+        func origin(_ extent:CGFloat,_ shift:CGFloat) -> CGFloat {
+            min(extent-side,max(0,((extent-side)/2-shift*side).rounded()))
+        }
+        return CGRect(x:origin(source.width,x),y:origin(source.height,y),width:side,height:side)
+    }
+    func displayOffset(_ source:CGSize) -> CGSize {
+        let rect = pixels(source)
+        var x = (source.width/2-rect.midX)/rect.width
+        var y = (source.height/2-rect.midY)/rect.height
+        for _ in 0..<turns { (x,y) = (-y,x) }
+        return CGSize(width:reflected ? -x : x,height:y)
     }
     mutating func rotate() {
         turns = (turns + (reflected ? 3 : 1)) % 4
@@ -96,6 +132,35 @@ struct ProfileFields:Equatable {
         precondition(crop == initial)
         crop.flip(); crop.flip()
         precondition(crop == initial)
+        let two = AvatarCrop().adjusted(source,magnification:2)
+        precondition(two.pixels(source) == CGRect(x:450,y:150,width:300,height:300))
+        let moved = two.movingCircle(source,by:CGSize(width:0.1,height:-0.1))
+        precondition(moved.pixels(source) == CGRect(x:480,y:120,width:300,height:300))
+        let focus = CGSize(width:0.25,height:-0.1)
+        let anchored = AvatarCrop().adjusted(source,magnification:2,anchor:focus)
+        precondition(anchored.pixels(source) == CGRect(x:525,y:120,width:300,height:300))
+        for size in [source,CGSize(width:601,height:1227),CGSize(width:120,height:120),CGSize(width:2048,height:2048)] {
+            for zoom:CGFloat in [1,1.4,2,2.33,4,5.73,8] {
+                for shift:CGFloat in [-10,-0.16,0,0.12,10] {
+                    var state = AvatarCrop().adjusted(size,magnification:zoom,drag:CGSize(width:shift,height:-shift))
+                    state = state.movingCircle(size,by:CGSize(width:1,height:-1))
+                    let frame = state.circle(350)
+                    precondition(frame.minX >= -0.001 && frame.minY >= -0.001 && frame.maxX <= 350.001 && frame.maxY <= 350.001)
+                    let region = state.pixels(size)
+                    precondition(CGRect(origin:.zero,size:size).contains(region) && region.width >= 120 && region.width == region.height)
+                    for _ in 0..<2 {
+                        for _ in 0..<4 {
+                            precondition(state.pixels(size) == region)
+                            let actual = state.displayOffset(size)
+                            precondition(abs(actual.width-state.offset.width) < 1/region.width && abs(actual.height-state.offset.height) < 1/region.width)
+                            state.rotate()
+                        }
+                        state.flip()
+                    }
+                }
+            }
+        }
+        print("Avatar pixel selection, pinch anchor, edge clamps and preview checks passed")
         print("Avatar crop, scale, rotation and reflection checks passed")
         print("Profile edit and avatar request checks passed")
     }
@@ -268,10 +333,10 @@ private struct AvatarDraft:Identifiable {
     let image:CGImage
     var crop = AvatarCrop()
     var size:CGSize { CGSize(width:image.width,height:image.height) }
-    @MainActor func render() -> Data {
-        let side = min(512,floor(min(size.width,size.height)/crop.scale))
+    @MainActor func render() -> Data? {
+        guard let region = image.cropping(to:crop.pixels(size)) else { return nil }
+        let side = min(512,CGFloat(region.width))
         let bounds = CGRect(x:0,y:0,width:side,height:side)
-        let dimensions = crop.imageSize(size,side:side)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -281,19 +346,85 @@ private struct AvatarDraft:Identifiable {
             renderer.fill(bounds)
             let ctx = renderer.cgContext
             ctx.interpolationQuality = .high
-            ctx.translateBy(x:side*(0.5+crop.offset.width),y:side*(0.5+crop.offset.height))
+            ctx.translateBy(x:side/2,y:side/2)
             ctx.scaleBy(x:crop.reflected ? -1 : 1,y:1)
             ctx.rotate(by:CGFloat(crop.turns) * .pi / 2)
-            UIImage(cgImage:image).draw(in:CGRect(x:-dimensions.width/2,y:-dimensions.height/2,
-                                                  width:dimensions.width,height:dimensions.height))
+            UIImage(cgImage:region).draw(in:CGRect(x:-side/2,y:-side/2,width:side,height:side))
+        }
+    }
+}
+
+// Keep gesture coordinates in a fixed view, independent of the transformed
+// image. A pinch owns both scale and centroid motion until the fingers lift.
+private struct AvatarGestures:UIViewRepresentable {
+    @Binding var crop:AvatarCrop
+    let size:CGSize
+    func makeUIView(context:Context) -> Surface { Surface(self) }
+    func updateUIView(_ ui:Surface,context:Context) { ui.model = self }
+
+    final class Surface:UIView,UIGestureRecognizerDelegate {
+        var model:AvatarGestures
+        private var base = AvatarCrop()
+        private var start = CGPoint.zero
+        private var movingRing = false
+        private var panning = false
+        private var pinching = false
+        init(_ value:AvatarGestures) {
+            model = value
+            super.init(frame:.zero)
+            let pan = UIPanGestureRecognizer(target:self,action:#selector(drag(_:)))
+            pan.maximumNumberOfTouches = 1
+            let pinch = UIPinchGestureRecognizer(target:self,action:#selector(zoom(_:)))
+            pan.delegate = self
+            pinch.delegate = self
+            addGestureRecognizer(pan)
+            addGestureRecognizer(pinch)
+            isMultipleTouchEnabled = true
+        }
+        required init?(coder:NSCoder) { fatalError() }
+        func gestureRecognizer(_ g:UIGestureRecognizer,shouldRecognizeSimultaneouslyWith other:UIGestureRecognizer) -> Bool {
+            g.view === self && other.view === self
+        }
+        @objc private func drag(_ g:UIPanGestureRecognizer) {
+            guard !pinching,bounds.width > 0 else { return }
+            let delta = g.translation(in:self)
+            if g.state == .began {
+                base = model.crop
+                let ring = base.circle(bounds.width)
+                let finger = g.location(in:self)
+                let radius = hypot(finger.x-delta.x-ring.midX,finger.y-delta.y-ring.midY)
+                movingRing = abs(radius-ring.width/2) <= 22
+                panning = true
+            }
+            guard panning else { return }
+            guard g.state == .began || g.state == .changed || g.state == .ended else { panning = false; return }
+            let d = base.circle(bounds.width).width
+            let shift = CGSize(width:delta.x/d,height:delta.y/d)
+            model.crop = movingRing ? base.movingCircle(model.size,by:shift) : base.adjusted(model.size,drag:shift)
+            if g.state == .ended { panning = false }
+        }
+        @objc private func zoom(_ g:UIPinchGestureRecognizer) {
+            if g.state == .began {
+                pinching = true
+                panning = false
+                base = model.crop
+                start = g.location(in:self)
+            }
+            guard pinching else { return }
+            guard g.state == .began || g.state == .changed else { pinching = false; return }
+            guard g.numberOfTouches >= 2,bounds.width > 0 else { return }
+            let ring = base.circle(bounds.width)
+            let focal = CGSize(width:(start.x-ring.midX)/ring.width,height:(start.y-ring.midY)/ring.height)
+            let now = g.location(in:self)
+            let shift = CGSize(width:(now.x-start.x)/ring.width,height:(now.y-start.y)/ring.height)
+            model.crop = base.adjusted(model.size,magnification:g.scale,drag:shift,anchor:focal)
         }
     }
 }
 
 private struct AvatarEditor:View {
     @State private var photo:AvatarDraft
-    @GestureState private var drag = CGSize.zero
-    @GestureState private var zoom:CGFloat = 1
+    @State private var cropError = false
     @Environment(\.dismiss) private var dismiss
     @AppStorage("accent") private var index = Accent.standard
     let done:(AvatarDraft,Data)->Void
@@ -302,30 +433,46 @@ private struct AvatarEditor:View {
         self.done = done
     }
     private func frameView(_ side:CGFloat) -> some View {
-        func units(_ offset:CGSize) -> CGSize { CGSize(width:offset.width/side,height:offset.height/side) }
-        let crop = photo.crop.adjusted(photo.size,magnification:zoom,drag:units(drag))
-        let size = crop.imageSize(photo.size,side:side)
-        let pan = DragGesture(minimumDistance:1)
-            .updating($drag) { value,state,_ in state = value.translation }
-            .onEnded { value in photo.crop = photo.crop.adjusted(photo.size,drag:units(value.translation)) }
-        let pinch = MagnifyGesture()
-            .updating($zoom) { value,state,_ in state = value.magnification }
-            .onEnded { value in photo.crop = photo.crop.adjusted(photo.size,magnification:value.magnification) }
-        return ZStack {
-            Color.white
-            Image(decorative:photo.image,scale:1).resizable().frame(width:size.width,height:size.height)
-                .rotationEffect(.degrees(Double(crop.turns)*90))
-                .scaleEffect(x:crop.reflected ? -1 : 1,y:1)
-                .offset(x:crop.offset.width*side,y:crop.offset.height*side)
-            Color.black.opacity(0.58).overlay(Circle().blendMode(.destinationOut)).compositingGroup()
-            Circle().strokeBorder(.white.opacity(0.9),lineWidth:1)
-        }.frame(width:side,height:side).clipped().contentShape(Rectangle())
-            .gesture(pan.simultaneously(with:pinch)).accessibilityLabel("Кадр аватара")
+        let crop = photo.crop
+        let circle = crop.circle(side)
+        let d = circle.width
+        let shift = crop.displayOffset(photo.size)
+        let factor = d/crop.pixels(photo.size).width
+        let rect = CGRect(x:0,y:0,width:side,height:side)
+        return Color(white:0.14).frame(width:side,height:side)
+            .overlay {
+                Image(decorative:photo.image,scale:1).resizable()
+                    .frame(width:photo.size.width*factor,height:photo.size.height*factor).background(.white)
+                    .rotationEffect(.degrees(Double(crop.turns)*90))
+                    .scaleEffect(x:crop.reflected ? -1 : 1,y:1)
+                    .position(x:circle.midX+shift.width*d,y:circle.midY+shift.height*d)
+            }
+            .clipped()
+            .overlay {
+                Path { p in p.addRect(rect); p.addEllipse(in:circle) }
+                    .fill(.black.opacity(0.58),style:FillStyle(eoFill:true))
+                Circle().strokeBorder(.white.opacity(0.95),lineWidth:1.5)
+                    .frame(width:d,height:d).position(x:circle.midX,y:circle.midY)
+            }
+            .overlay { AvatarGestures(crop:$photo.crop,size:photo.size).frame(width:side,height:side) }
+            .accessibilityLabel("Кадр аватара")
+    }
+    @ViewBuilder private var preview:some View {
+        if let region = photo.image.cropping(to:photo.crop.pixels(photo.size)) {
+            Image(decorative:region,scale:1).resizable()
+                .frame(width:58,height:58)
+                .rotationEffect(.degrees(Double(photo.crop.turns)*90))
+                .scaleEffect(x:photo.crop.reflected ? -1 : 1,y:1)
+                .background(.white).clipShape(Circle()).accessibilityLabel("Результат обрезки")
+        }
     }
     private var controls:some View {
         VStack(spacing:16) {
-            Text("Переместите фото и измените масштаб двумя пальцами. В круге видно, как будет выглядеть аватар.")
-                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            HStack(spacing:14) {
+                preview
+                Text("Тяните за ободок, чтобы переместить круг. Внутри круга двигайте фото. Для увеличения разведите два пальца.")
+                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
             let limit = photo.crop.limit(photo.size)
             if limit > 1 {
                 HStack {
@@ -358,10 +505,15 @@ private struct AvatarEditor:View {
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { AccentButton("Отмена") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
-                    AccentButton("Готово") { done(photo,photo.render()); dismiss() }
+                    AccentButton("Готово") {
+                        guard let bytes = photo.render() else { cropError = true; return }
+                        done(photo,bytes)
+                        dismiss()
+                    }
                 }
             }
         }.tint(Accent.color(index))
+        .alert("Не удалось обрезать фото",isPresented:$cropError) { Button("OK",role:.cancel) {} }
     }
 }
 #endif

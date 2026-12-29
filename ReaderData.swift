@@ -393,15 +393,15 @@ enum ReaderEdges {
             precondition(target == 800+400*sign)
             for hz in [60.0,90.0,120.0] {
                 for speed:CGFloat in [0,500,1300,5200] {
-                    let glide = HorizontalGlide(from:x,to:target,velocity:speed*sign,width:400,time:0)
+                    let glide = HorizontalGlide(from:x,to:target,velocity:speed*sign,width:400)
                     var last = x
                     for frame in 0...40 {
-                        let spot = glide.position(Double(frame)/hz)
+                        let spot = glide.displayed(target:target,elapsed:Double(frame)/hz)
                         precondition((spot-last)*sign >= -0.00001 && (target-spot)*sign >= -0.00001)
                         last = spot
                     }
                     precondition(last == target)
-                    let mid = glide.position(glide.duration/2)
+                    let mid = glide.displayed(target:target,elapsed:glide.duration/2)
                     let interrupted = HorizontalDrag(start:mid,width:400,count:5)
                     precondition(interrupted.position(translation:0) == mid)
                     let reverse = interrupted.position(translation:220*sign)
@@ -422,7 +422,29 @@ enum ReaderEdges {
                 }
             }
         }
-        print("No cell churn during a horizontal swipe, cancellation or reversal")
+        for path in [Array(0..<76),Array((0..<76).reversed())] {
+            var buffer:ClosedRange<Int>?
+            for center in path + Array(path.reversed()) {
+                let ready = PageWindow.turn(around:center,count:76,keeping:buffer)
+                precondition(ready.count <= 5 && ready.contains(center))
+                for neighbor in [center-1,center+1] where (0..<76).contains(neighbor) {
+                    precondition(ready.contains(neighbor))
+                    let to = CGFloat(neighbor)*screen.width
+                    let from = CGFloat(center)*screen.width
+                    for shift:CGFloat in [0.0,0.05,0.5,0.95,1.0] {
+                        let x = from+(to-from)*shift
+                        let glide = HorizontalGlide(from:x,to:to,velocity:1800,width:screen.width)
+                        precondition(abs(to-glide.translation-x) < 0.001)
+                        precondition(glide.displayed(target:to,elapsed:glide.duration) == to)
+                        let seen = glide.displayed(target:to,elapsed:glide.duration*0.42)
+                        let pickup = HorizontalDrag(start:seen,width:screen.width,count:76)
+                        precondition(abs(pickup.position(translation:0)-seen) < 0.001)
+                    }
+                }
+                buffer = ready
+            }
+        }
+        print("Layer continuity and interrupted swipe window checks passed")
         precondition(PageWindow.range(first:0,last:0,count:1,keeping:nil) == 0...0)
         precondition(PageWindow.width(screen,scale:3,ratio:30,vertical:false) == 86)
         precondition(PageWindow.width(screen,scale:3,ratio:30,vertical:true) == 1179)
@@ -706,35 +728,37 @@ struct HorizontalDrag {
     }
 }
 
+// A timing curve for a single compositor animation. Linear time control
+// points preserve the fraction of the swipe already made by the finger.
 struct HorizontalGlide {
-    let start:CGFloat
-    let target:CGFloat
-    let time:TimeInterval
+    let translation:CGFloat
     let duration:TimeInterval
-    private let slope:CGFloat
-    init(from:CGFloat,to:CGFloat,velocity:CGFloat,width:CGFloat,time:TimeInterval) {
-        start = from
-        target = to
-        self.time = time
-        let distance = abs(to-from)
+    let controlY:Float
+    init(from:CGFloat,to:CGFloat,velocity:CGFloat,width:CGFloat) {
+        translation = to-from
+        let distance = abs(translation)
         let fraction = min(1,distance/max(1,width))
         let speed = max(0,velocity*(to >= from ? 1 : -1))
-        let normal = 0.12 + 0.16*sqrt(Double(fraction))
-        duration = min(normal,max(0.10,Double(2.4*distance/max(1,speed))))
-        slope = min(2.9,speed*CGFloat(duration)/max(distance,0.001))
+        let normal = 0.095 + 0.165*sqrt(Double(fraction))
+        duration = min(normal,max(0.065,Double(2.4*distance/max(1,speed))))
+        controlY = Float(min(1,speed*CGFloat(duration)/(3*max(distance,0.001))))
     }
-    func position(_ now:TimeInterval) -> CGFloat {
-        if now <= time { return start }
-        if now >= time+duration { return target }
-        // Cubic Hermite with the finger's release speed and zero terminal
-        // velocity. The slope limit ensures the curve never overshoots.
-        let t = CGFloat((now-time)/duration)
+    #if READER_TESTS
+    func displayed(target:CGFloat,elapsed:TimeInterval) -> CGFloat {
+        let t = CGFloat(min(1,max(0,elapsed/duration)))
         let u = 1-t
-        return start+(target-start)*(t*t*(3-2*t)+slope*t*u*u)
+        let eased = 3*u*u*t*CGFloat(controlY)+3*u*t*t+t*t*t
+        return target-translation*(1-eased)
     }
+    #endif
 }
 
 enum PageWindow {
+    // When the user interrupts the animation, the nearest sheet can differ
+    // from the last settled sheet. Have both of its neighbours ready to drag.
+    static func turn(around center:Int,count:Int,keeping previous:ClosedRange<Int>?) -> ClosedRange<Int> {
+        paged(first:max(0,center-1),last:min(count-1,center+1),count:count,moving:true,keeping:previous)
+    }
     // At rest keep two full pages in either direction. A normal swipe and a
     // reversal can finish without detaching views or starting any new decodes.
     static func paged(first:Int,last:Int,count:Int,moving:Bool,keeping previous:ClosedRange<Int>?) -> ClosedRange<Int> {
@@ -742,7 +766,8 @@ enum PageWindow {
             return previous
         }
         let lo = min(first,last),hi = max(first,last)
-        return max(0,lo-2)...min(count-1,hi+2)
+        let buffer = moving ? 1 : 2
+        return max(0,lo-buffer)...min(count-1,hi+buffer)
     }
 
     static func range(first:Int,last:Int,count:Int,keeping previous:ClosedRange<Int>?) -> ClosedRange<Int> {

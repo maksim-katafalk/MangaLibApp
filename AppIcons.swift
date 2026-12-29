@@ -6,34 +6,31 @@ private let palettes:[(name:String,label:String,rgb:UInt32,background:UInt32)] =
     ("Sun","Чёрная на оранжевом",0x000000,0xff9200), ("Classic","Классическая",0,0)
 ]
 
-private enum IconSelection {
-    // The logical picker key can differ from the bundle key or a loose icon filename.
-    static func resolve(saved:String?,reported:String?) -> String {
-        if let saved,palettes.contains(where:{$0.name == saved}) { return saved }
-        var name = ((reported ?? "") as NSString).lastPathComponent
-        for suffix in [".png","~ipad","~iphone","@3x","@2x","60x60","83.5","76","60"] where name.hasSuffix(suffix) {
-            name.removeLast(suffix.count)
-        }
-        if name == "MonoDark" { return "Noir" }
-        return palettes.first(where:{$0.name == name})?.name ?? "Icon"
-    }
-}
-
 #if ICON_BUILD
 import CoreGraphics
 import ImageIO
 
 @main enum GenerateAppIcons {
     static func main() throws {
+        precondition(palettes.map{$0.name} == IslandBadge.keys)
         for option in palettes {
-            precondition(IconSelection.resolve(saved:option.name,reported:nil) == option.name)
-            precondition(IconSelection.resolve(saved:option.name,reported:"Paper") == option.name)
+            let badge = IslandBadge(key:option.name,revision:17)
+            let data = try JSONEncoder().encode(badge)
+            let restored = try JSONDecoder().decode(IslandBadge.self,from:data)
+            precondition(restored == badge && restored != IslandBadge(key:option.name))
+            precondition(IslandBadge.identify(restored.bundleName) == option.name)
+            precondition(badge.resource == "Island-" + (option.name == "Noir" ? "MonoDark" : option.name))
+            precondition(IslandBadge.resolve(saved:option.name,reported:nil) == option.name)
+            precondition(IslandBadge.resolve(saved:option.name,reported:"Paper") == option.name)
         }
-        precondition(IconSelection.resolve(saved:nil,reported:"MonoDark60@3x.png") == "Noir")
-        precondition(IconSelection.resolve(saved:nil,reported:"Ember60x60") == "Ember")
-        precondition(IconSelection.resolve(saved:"missing",reported:"Sun76@2x~ipad.png") == "Sun")
-        precondition(IconSelection.resolve(saved:nil,reported:nil) == "Icon")
-        print("Icon selection and stale system state checks passed")
+        precondition(IslandBadge.resolve(saved:nil,reported:"MonoDark60@3x.png") == "Noir")
+        precondition(IslandBadge.resolve(saved:nil,reported:"Ember60x60") == "Ember")
+        precondition(IslandBadge.resolve(saved:"missing",reported:"Sun76@2x~ipad.png") == "Sun")
+        precondition(IslandBadge.resolve(saved:nil,reported:nil) == "Icon")
+        precondition(IslandBadge(key:"MonoDark").resource == "Island-MonoDark")
+        precondition(IslandBadge(key:"Noir").resource == "Island-MonoDark")
+        precondition(IslandBadge(key:"MonoDark60~iphone@3x.png").resource == "Island-MonoDark")
+        print("Icon selection, widget artwork identity and state round trips passed")
         let root = URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
         func image(_ file:String) -> CGImage {
             let input = CGImageSourceCreateWithURL(URL(fileURLWithPath:file) as CFURL,nil)!
@@ -71,7 +68,7 @@ import ImageIO
                 let ctx = context(size)
                 ctx.interpolationQuality = .high
                 ctx.draw(source,in:CGRect(x:0,y:0,width:size,height:size))
-                let basename = palette.name == "Noir" ? "MonoDark" : palette.name
+                let basename = IslandBadge(key:palette.name).bundleName
                 let url = root.appendingPathComponent(basename+file+".png")
                 let out = CGImageDestinationCreateWithURL(url as CFURL,"public.png" as CFString,1,nil)!
                 CGImageDestinationAddImage(out,ctx.makeImage()!,nil)
@@ -87,7 +84,7 @@ import ImageIO
             var variants = [String:Any]()
             let sizes = ipad ? ["60","76","83.5"] : ["60"]
             for item in palettes.dropFirst() {
-                let basename = item.name == "Noir" ? "MonoDark" : item.name
+                let basename = IslandBadge(key:item.name).bundleName
                 variants[basename] = ["CFBundleIconFiles":sizes.map{basename+$0}]
             }
             plist[ipad ? "CFBundleIcons~ipad" : "CFBundleIcons"] = [
@@ -102,14 +99,24 @@ import ImageIO
 #else
 import SwiftUI
 @MainActor enum ChosenIcon {
-    // Some signed installations continue reporting nil or the previous icon
-    // after a successful change. Never replace an acknowledged choice on activation.
+    // On upgrade a previous build may not have stored the selection. Capture
+    // a known system variant while foregrounded, before a background update
+    // where UIKit may report nil. An explicit choice wins for this session.
     private static let preference = "icon.confirmed.v2"
+    private static var confirmedHere:String?
     static var name:String {
-        IconSelection.resolve(saved:UserDefaults.standard.string(forKey:preference),
-                              reported:UIApplication.shared.alternateIconName)
+        if let confirmedHere { return confirmedHere }
+        return IslandBadge.resolve(saved:UserDefaults.standard.string(forKey:preference),
+                                   reported:UIApplication.shared.alternateIconName)
+    }
+    static func rememberInstalledVariant() {
+        guard confirmedHere == nil,
+              let key = IslandBadge.identify(UIApplication.shared.alternateIconName),key != "Icon",
+              UserDefaults.standard.string(forKey:preference) != key else { return }
+        UserDefaults.standard.set(key,forKey:preference)
     }
     static func confirm(_ key:String) {
+        confirmedHere = key
         UserDefaults.standard.set(key,forKey:preference)
         IslandController.shared.iconChanged()
     }
@@ -137,8 +144,11 @@ struct IconPicker:View {
         guard restriction == nil,!changing else { return }
         let system = UIApplication.shared.alternateIconName
         // Allow reapplying a previously confirmed choice after re-signing.
-        if key == active && (key == "Icon" ? system == nil : system == (key == "Noir" ? "MonoDark" : key)) { return }
-        let name = key == "Noir" ? "MonoDark" : key
+        if key == active && (key == "Icon" ? system == nil : IslandBadge.identify(system) == key) {
+            ChosenIcon.confirm(key)
+            return
+        }
+        let name = IslandBadge(key:key).bundleName
         if key != "Icon" {
             let icons = Bundle.main.object(forInfoDictionaryKey:"CFBundleIcons") as? [String:Any]
             let variants = icons?["CFBundleAlternateIcons"] as? [String:Any]

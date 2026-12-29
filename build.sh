@@ -27,7 +27,7 @@ xcrun --sdk macosx swiftc -parse-as-library -DLOG_TESTS EventLog.swift -o build/
 build/LogChecks
 xcrun --sdk macosx swiftc -parse-as-library -DBATCH_TESTS BatchProgress.swift -o build/BatchChecks
 build/BatchChecks
-xcrun --sdk macosx swiftc -parse-as-library -DICON_BUILD AppIcons.swift -o build/IconTool
+xcrun --sdk macosx swiftc -parse-as-library -DICON_BUILD AppIcons.swift Island.swift -o build/IconTool
 xcrun --sdk macosx swiftc -parse-as-library -DLOGIN_TESTS LoginRoute.swift -o build/LoginRouteChecks
 build/LoginRouteChecks
 xcrun --sdk macosx swiftc -parse-as-library -DREADER_TESTS ReaderData.swift -o build/ReaderChecks
@@ -56,7 +56,7 @@ cat > "$app/Info.plist" <<EOF
 <key>CFBundleName</key><string>MangaLib</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.9.7</string>
+<key>CFBundleShortVersionString</key><string>0.9.8</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
@@ -119,7 +119,7 @@ cat > build/Progress.plist <<EOF
 <key>CFBundleName</key><string>MangaLibProgress</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp.Progress</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleShortVersionString</key><string>0.9.7</string>
+<key>CFBundleShortVersionString</key><string>0.9.8</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 <key>MinimumOSVersion</key><string>18.0</string>
@@ -149,10 +149,10 @@ for platform in ("CFBundleIcons","CFBundleIcons~ipad"):
     print("System icons verified",platform)
 PYICON
 for key in Icon Noir Paper Ember Sun Classic; do
-  cp "$app/Preview-$key.png" "$widget/Preview-$key.png"
   base="$key"
   if [ "$key" = Noir ]; then base=MonoDark; fi
-  cmp "$widget/Preview-$key.png" "$app/${base}60@3x.png"
+  cp "$app/${base}60@3x.png" "$widget/Island-$base.png"
+  cmp "$widget/Island-$base.png" "$app/Preview-$key.png"
 done
 test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$widget/Info.plist")" = com.apple.widgetkit-extension
 test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$(plutil -extract CFBundleVersion raw "$widget/Info.plist")"

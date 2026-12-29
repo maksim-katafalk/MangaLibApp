@@ -1,3 +1,31 @@
+import Foundation
+
+// Shared by the build tool, the app and the extension. Send the actual
+// installed icon key through ActivityKit; widgets have separate defaults.
+struct IslandBadge:Codable,Hashable {
+    let bundleName:String
+    let revision:Int
+    static let keys = ["Icon","Noir","Paper","Ember","Sun","Classic"]
+    static func identify(_ value:String?) -> String? {
+        var name = ((value ?? "") as NSString).lastPathComponent.lowercased()
+        for suffix in [".png","~ipad","~iphone","@3x","@2x","~ipad","~iphone","60x60","83.5","76","60"] where name.hasSuffix(suffix) {
+            name.removeLast(suffix.count)
+        }
+        if name == "monodark" { return "Noir" }
+        return keys.first { $0.lowercased() == name }
+    }
+    static func resolve(saved:String?,reported:String?) -> String {
+        identify(saved) ?? identify(reported) ?? "Icon"
+    }
+    init(key:String?,revision:Int = 0) {
+        let logical = Self.identify(key) ?? "Icon"
+        self.bundleName = logical == "Noir" ? "MonoDark" : logical
+        self.revision = revision
+    }
+    var resource:String { "Island-" + bundleName }
+}
+
+#if !ICON_BUILD
 import SwiftUI
 import ActivityKit
 import UIKit
@@ -13,6 +41,8 @@ struct DownloadActivity:ActivityAttributes {
         let done:Int
         let total:Int
         var icon:String? = nil
+        var badge:IslandBadge? = nil
+        var artwork:IslandBadge { badge ?? IslandBadge(key:icon) }
         var accentIndex:Int? = nil
         var accent:Color {
             let i = accentIndex ?? 3
@@ -26,13 +56,13 @@ struct DownloadActivity:ActivityAttributes {
 import WidgetKit
 private struct Brand:View {
     let size:CGFloat
-    let icon:String?
+    let badge:IslandBadge
     var body:some View {
-        Group {
-            if let path = Bundle.main.path(forResource:"Preview-"+(icon ?? "Icon"),ofType:"png"), let icon = UIImage(contentsOfFile:path) {
-                Image(uiImage:icon).resizable().clipShape(RoundedRectangle(cornerRadius:size*0.22))
-            } else { Image(systemName:"arrow.down.circle.fill").resizable().foregroundStyle(.orange) }
-        }.frame(width:size,height:size).accessibilityHidden(true)
+        Image(badge.resource,bundle:.main)
+            .renderingMode(.original).resizable().scaledToFit()
+            .frame(width:size,height:size)
+            .clipShape(RoundedRectangle(cornerRadius:size*0.22,style:.continuous))
+            .id(badge).transition(.identity).accessibilityHidden(true)
     }
 }
 private struct ProgressRing:View {
@@ -55,7 +85,7 @@ private struct TransferSummary:View {
     let info:DownloadActivity.ContentState
     var body:some View {
         HStack(alignment:.center,spacing:10) {
-            Brand(size:34,icon:info.icon)
+            Brand(size:34,badge:info.artwork)
             VStack(alignment:.leading,spacing:3) {
                 Text(info.title).font(.subheadline.weight(.semibold)).lineLimit(1).privacySensitive()
                 Text(info.job == DownloadActivity.sampleID ? "Тест Live Activities" : "\(info.percent)%  ·  Главы \(info.done) из \(info.total)")
@@ -88,7 +118,7 @@ struct MangaLibProgress:Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     TransferSummary(info:context.state).frame(maxWidth:.infinity).padding(.horizontal,6).padding(.bottom,12)
                 }
-            } compactLeading: { Brand(size:20,icon:context.state.icon).frame(width:24,height:24) }
+            } compactLeading: { Brand(size:20,badge:context.state.artwork).frame(width:24,height:24) }
               compactTrailing: { ProgressRing(percent:context.state.percent,color:context.state.accent).frame(width:24,height:24) }
               minimal: { ProgressRing(percent:context.state.percent,color:context.state.accent) }
               .widgetURL(destination).keylineTint(context.state.accent)
@@ -110,6 +140,8 @@ struct MangaLibProgress:Widget {
     private var sample:State?
     private var timer:Task<Void,Never>?
     private var pump:Task<Void,Never>?
+    private var progressWake:Task<Void,Never>?
+    private var artworkRevision = 0
     private var observe:Task<Void,Never>?
     private var dismissed:UUID?
     private var nextAttempt = Date.distantPast
@@ -117,11 +149,30 @@ struct MangaLibProgress:Widget {
     private var enabled:Bool { !Privacy.isOn && !UserDefaults.standard.bool(forKey:"hideIsland") }
     private var target:State? {
         guard enabled, var value = wanted ?? sample else { return nil }
-        value.icon = ChosenIcon.name
+        let key = ChosenIcon.name
+        value.icon = key
+        value.badge = IslandBadge(key:key,revision:artworkRevision)
         value.accentIndex = UserDefaults.standard.object(forKey:"accent") as? Int ?? Accent.standard
         return value
     }
-    func iconChanged() { schedule() }
+    func iconChanged() {
+        artworkRevision &+= 1
+        updateAfter = .distantPast
+        cancelWake()
+        schedule()
+    }
+    private func cancelWake() {
+        progressWake?.cancel()
+        progressWake = nil
+    }
+    private func wakeForProgress(in delay:TimeInterval) {
+        guard progressWake == nil else { return }
+        progressWake = Task { [weak self] in
+            do { try await Task.sleep(for:.seconds(min(delay,1.0))) } catch { return }
+            self?.progressWake = nil
+            self?.schedule()
+        }
+    }
 
     // Inspect the installed package, which can differ from the original IPA.
     private static let installationIssue:StaticString? = {
@@ -188,6 +239,7 @@ struct MangaLibProgress:Widget {
         schedule()
     }
     func foreground() {
+        ChosenIcon.rememberInstalledVariant()
         nextAttempt = .distantPast
         DownloadQueue.shared.refreshProgress()
         schedule()
@@ -223,6 +275,7 @@ struct MangaLibProgress:Widget {
         let allowed = enabled && ActivityAuthorizationInfo().areActivitiesEnabled
         let state = allowed ? value : nil
         let id = state?.job
+        if state == nil || previous?.job != id { cancelWake() }
         if let old = current,old.attributes.batch != id {
             observe?.cancel(); current = nil; previous = nil
             await old.end(nil,dismissalPolicy:.immediate)
@@ -246,10 +299,14 @@ struct MangaLibProgress:Widget {
         if let live = current {
             guard previous != state else { return }
             let delay = updateAfter.timeIntervalSinceNow
-            if delay > 0 && previous?.done == state.done {
-                try? await Task.sleep(for:.seconds(min(delay,1.0)))
-                guard target == state,current?.id == live.id else { return }
+            // Only percent updates are throttled. Never sleep inside the pump:
+            // a new icon, a new batch or a stop must be handled straight away.
+            if delay > 0 && previous?.done == state.done && previous?.artwork == state.artwork &&
+               previous?.accentIndex == state.accentIndex {
+                wakeForProgress(in:delay)
+                return
             }
+            cancelWake()
             await live.update(content)
         } else {
             guard UIApplication.shared.applicationState == .active else {
@@ -280,5 +337,7 @@ struct MangaLibProgress:Widget {
         updateAfter = Date().addingTimeInterval(1)
     }
 }
+
+#endif
 
 #endif
