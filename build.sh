@@ -4,6 +4,29 @@ cd "$(dirname "$0")"
 app=build/Payload/MangaLib.app
 widget="$app/PlugIns/MangaLibProgress.appex"
 mkdir -p "$app/PlugIns" build/Progress.xcodeproj
+# Final checks for the exact release sources. Only this test script differs.
+git cat-file -p HEAD | sed -n '/^parent /p'
+echo "FINAL Swift source checksum"
+shasum -a 256 *.swift | wc -l
+LC_ALL=C bash -c 'cat *.swift' | shasum -a 256
+echo "expected (C sorting) 219baf6ab240554f4c360ce4c62374243f9582cfe5ffb0f352596c953b8412d6"
+# CI runner is disposable. Use only a simulator from the installed runtimes.
+xcrun simctl list devices available -j > build/devices.json
+device=$(python3 - <<'DEVICES'
+import json,re
+all_devices=json.load(open("build/devices.json"))["devices"]
+for k in sorted([k for k in all_devices if ".iOS-" in k],key=lambda k:list(map(int,re.findall("[0-9]+",k))),reverse=True):
+    rows=[d for d in all_devices[k] if d["name"].startswith("iPhone") and d.get("isAvailable") and d["state"]=="Shutdown"]
+    if rows:
+        print(rows[0]["udid"])
+        break
+DEVICES
+)
+if [ -n "$device" ]; then
+  xcrun simctl list devices | grep -F "$device" || true
+  xcrun simctl bootstatus "$device" -b >build/boot.txt 2>&1 &
+  bootpid=$!
+fi
 xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" -parse-as-library -DROUTE_TESTS Routes.swift CoverCache.swift ReaderData.swift -o build/RouteChecks
 build/RouteChecks
 xcrun --sdk macosx swiftc -parse-as-library -DCONNECTIVITY_TESTS Connectivity.swift -o build/ConnectivityChecks
@@ -57,6 +80,157 @@ sed '/^#if SWIPE_TESTS/,$d' SwipeTrace.swift > build/ProbeTrace.swift
 } > build/ProbeTypes.swift
 xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" -parse-as-library -DSYNC_TESTS build/SyncTypes.swift ReaderData.swift ActivityData.swift -DREGRESSION_TESTS LocalRecords.swift build/Probe*.swift RegressionChecks.swift -o build/RegressionProbes
 build/RegressionProbes
+# Exercise actual HTTP state transitions with an in-memory transport.
+{
+ echo 'import SwiftUI'
+ echo '@MainActor extension Service {'
+ sed -n '/^    func bookmark(_ book:/,/^    }/p; /^    func mark(_ book:/,/^    }/p; /^    private func reserveBookmark(_ book:/,/^    }/p; /^    func update(_ book:/,/^    }/p' MangaLib.swift
+ echo '}'
+} > build/ServiceSubset.swift
+cat > build/Final.swift <<'FINALSWIFT'
+import SwiftUI
+import Foundation
+
+@MainActor final class EventLog {
+    static let shared = EventLog()
+    enum Area { case sync }
+    func write(_ a:Area,_ message:StaticString,error:Error) {}
+}
+@MainActor final class Shelf {
+    static let shared = Shelf()
+    func remember(_ mark:Mark?,_ book:Book,_ uid:Int){}
+}
+// Only the HTTP service is simulated. The actual request sequence and guards
+// are the app's Service.update, .mark, .bookmark and .reserveBookmark.
+@MainActor final class Service {
+    var user:Int? = 42
+    var books:[Book] = []
+    var bookmarkWrites = Set<String>()
+    var warning:String?
+    var page = 2
+    var writes = 0
+    var failBefore = false, failAfter = false
+    func request(_ path:String,body:Object? = nil) async throws -> Object {
+        if path == "/auth/me" { return ["data":["id":42]] }
+        if path.hasSuffix("/bookmark") {
+            return ["data":["user_id":42,"item_id":7,"status":1,"progress":page,"updated_at":"p\(page)"] as Object]
+        }
+        precondition(path == "/bookmarks")
+        if failBefore { failBefore = false; throw Problem("503",retryable:true) }
+        let params = body!["bookmark"] as! Object
+        page = number(params["progress"])!
+        writes += 1
+        if failAfter { failAfter = false; throw URLError(.networkConnectionLost) }
+        return [:]
+    }
+}
+@MainActor final class Box {
+    var value:Mark? = Mark(item:7,status:1,page:2,updated:"p2")
+    var binding:Binding<Mark?> { Binding(get:{self.value},set:{self.value = $0}) }
+}
+@main enum FinalCheck {
+    @MainActor static func main() async throws {
+        let d = UserDefaults.standard
+        for key in ["privateReading","manualOnly","pendingPositions.v1"] { d.removeObject(forKey:key) }
+        let uid = 42, origin = UUID().uuidString
+        let book = Book(["media":["slug_url":"1-A","name":"A"]])!
+        let e = Edition(id:7,order:1,volume:"1",num:"1",branch:2,team:"test")
+        let key = CloudSnapshot.placeKey(uid,book.id)
+        let q = OfflineSync.shared
+        for mode in 0...3 {
+            q.forget(uid)
+            let writer = ProgressWriter(), api = Service(), box = Box()
+            let mark = box.binding
+            let p = Spot(7,8)
+            p.write(key)
+            api.failBefore = mode == 0
+            api.failAfter = mode != 0
+            writer.offer(api,book,mark,e,p,10)
+            writer.flush(api,book,mark)
+            for _ in 0..<100 where writer.note == nil { try await Task.sleep(for:.milliseconds(10)) }
+            precondition(q.entries.count == 1)
+            if mode == 0 {
+                for _ in 0..<55 where !q.entries.isEmpty { try await Task.sleep(for:.milliseconds(100)) }
+                print("FINAL auto retry 503, no manual drain. Server",api.page,"writes",api.writes,"queue",q.entries.count)
+                precondition(api.page == 8 && api.writes == 1 && q.entries.isEmpty && box.value?.page == 8)
+            } else if mode == 1 {
+                await q.drain(api)
+                print("FINAL lost reply, same page. Server",api.page,"writes",api.writes,"queue",q.entries.count)
+                precondition(api.writes == 1 && q.entries.isEmpty && box.value?.page == 8)
+            } else if mode == 2 {
+                // Next settled turn before the first timer, same order as Reading.change
+                q.forget(uid,book.id)
+                let p9 = Spot(7,9)
+                p9.write(key)
+                writer.offer(api,book,mark,e,p9,10)
+                try await Task.sleep(for:.milliseconds(1700))
+                print("FINAL lost reply + advance before retry. Local",Spot.read(key)?.page ?? -1,"server",api.page,"queue",q.entries.count,"notice",writer.note ?? "none")
+                let p10 = Spot(7,10)
+                p10.write(key)
+                writer.offer(api,book,mark,e,p10,10)
+                writer.flush(api,book,mark)
+                try await Task.sleep(for:.milliseconds(100))
+                print("FINAL following turn. Local",Spot.read(key)?.page ?? -1,"server",api.page,"queue",q.entries.count,"writes",api.writes)
+            } else {
+                api.page = 4
+                await q.drain(api)
+                precondition(api.writes == 1 && api.page == 4 && q.entries.isEmpty && api.warning != nil)
+                print("FINAL protected remote edit and no duplicate POST")
+            }
+        }
+        let stats = ReadingArchive(owner:uid,data:ActivityData(),origin:origin)
+        let base = CloudSnapshot(owner:uid,values:[:],history:[],places:[:],pins:[],watches:[],stats:stats)
+        let oldBytes = try JSONEncoder().encode(base)
+        let old = try CloudSnapshot.decode(oldBytes,owner:uid,origin:origin)
+        precondition(old.readerOptions == nil && old.pinVersions == nil && old.removedHistory == nil)
+        var a = base, b = base
+        for n in 1...180 {
+            let item = Book(["media":["slug_url":"\(n)-test","name":"test"]])!
+            let v = Visit(book:item,edition:e,page:2,date:Date(timeIntervalSince1970:Double(n)))
+            if n % 2 == 0 { a.history.append(v); a.pins.insert(item.id) }
+            else { b.history.append(v); b.pins.insert(item.id) }
+        }
+        let aSent = try a.combined(with:base,base:base,origin:origin)
+        let bSent = try b.combined(with:base,base:base,origin:origin)
+        let merged = try a.combined(with:bSent,base:base,origin:origin)
+        let reverse = try b.combined(with:aSent,base:base,origin:origin)
+        precondition(merged == reverse && merged.history.count == 150 && merged.pins.count == 180)
+        precondition(merged.history.last?.date == Date(timeIntervalSince1970:31))
+        let same = try merged.combined(with:merged,base:merged,origin:origin)
+        precondition(same == merged)
+        print("FINAL legacy v1 read, two-way merge, newest 150 of 180 retained, 180 pins, idempotent")
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:work,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:work) }
+        var invalid = LocalIndex<DownloadBatch>(work)
+        do { _ = try invalid.load(); preconditionFailure("directory should not decode") } catch {}
+        do { try invalid.save([]); preconditionFailure("write after read failure") } catch {}
+        print("FINAL blocked writes after read error")
+        let url = work.appendingPathComponent("jobs.json")
+        var index = LocalIndex<DownloadBatch>(url)
+        _ = try index.load()
+        let job = DownloadBatch(id:UUID(),owner:uid,book:book,baseline:nil,pending:[],expected:[e.id])
+        try index.save([job])
+        try Data("[".utf8).write(to:url)
+        var after = LocalIndex<DownloadBatch>(url)
+        let restored = try after.load()
+        precondition(restored.repaired && restored.rows.count == 1)
+        var retry = restored.rows[0]
+        precondition(retry.missing([]) == [7])
+        _ = retry.requeue([],from:[e])
+        try after.save([retry])
+        let pending = try after.load()
+        precondition(pending.rows[0].pending == [e])
+        print("FINAL damaged queue, restart and retry retained edition",pending.rows[0].pending[0].id)
+        let empty = SavedChapter(id:UUID(),owner:uid,book:book,edition:e,leaves:[])
+        let record = try JSONDecoder().decode(SavedChapter.self,from:JSONEncoder().encode(empty))
+        print("FINAL zero-page index row. Errors",job.progress([record]).failed,"missing",job.missing([record]).count,"failed jobs",job.failed.count,"pending",job.pending.count)
+        print("FINAL completed deterministic probes")
+    }
+}
+FINALSWIFT
+xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" -parse-as-library -DSYNC_TESTS build/SyncTypes.swift ReaderData.swift ActivityData.swift LocalRecords.swift build/Probe*.swift build/ServiceSubset.swift build/Final.swift -o build/FinalProbes
+build/FinalProbes
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 ios=(xcrun --sdk iphoneos swiftc -sdk "$sdk" -swift-version 5 -parse-as-library -target arm64-apple-ios18.0 -O)
 "${ios[@]}" *.swift -o "$app/MangaLib"
@@ -196,3 +370,59 @@ zip -qr MangaLib.ipa Payload
 unzip -t MangaLib.ipa
 shasum -a 256 MangaLib.ipa > SHA256.txt
 cat SHA256.txt
+
+cd ..
+if [ -z "$device" ]; then echo "FINAL no available iPhone simulator"; exit 0; fi
+wait "$bootpid" || { tail -15 build/boot.txt; exit 1; }
+xcrun simctl list devices booted | head -15
+sim=build/Simulator/MangaLib.app
+mkdir -p "$sim"
+cp "$app"/*.png "$app"/Info.plist "$sim"/
+plutil -replace CFBundleSupportedPlatforms.0 -string iPhoneSimulator "$sim/Info.plist"
+xcrun --sdk iphonesimulator swiftc -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -swift-version 5 -target "$(uname -m)-apple-ios18.0-simulator" -Onone *.swift -o "$sim/MangaLib"
+xcrun --sdk iphonesimulator actool build/Icons.xcassets --compile "$sim" --platform iphonesimulator --minimum-deployment-target 18.0 --target-device iphone --target-device ipad --app-icon AppIcon --alternate-app-icon MonoDark --alternate-app-icon Paper --alternate-app-icon Ember --alternate-app-icon Sun --alternate-app-icon Classic --standalone-icon-behavior all --output-partial-info-plist build/SimIcons.plist --output-format human-readable-text --warnings --notices >build/actool-sim.txt
+codesign --force -s - "$sim"
+xcrun simctl install "$device" "$sim"
+bundle=io.github.maksim-katafalk.MangaLibApp
+check_pid() {
+  xcrun simctl spawn "$device" launchctl list > build/processes.txt
+  awk -v pid="$1" -v identifier="$bundle" '$1==pid && index($0,identifier){seen=1} END{exit !seen}' build/processes.txt || {
+    echo 'FINAL simulator process not confirmed'; grep -i MangaLib build/processes.txt || true
+    xcrun simctl spawn "$device" log show --last 15s --style compact --predicate 'process == "MangaLib" and messageType == error' | tail -10 || true
+    return 1
+  }
+}
+runapp() {
+  local pid
+  pid=$(xcrun simctl launch "$device" "$bundle" -AppleLanguages '(ru)' -AppleLocale ru_RU | awk 'END {print $NF}')
+  sleep 7
+  check_pid "$pid"
+  echo "FINAL launch $1 running PID $pid"
+  xcrun simctl io "$device" screenshot "build/$1.png"
+  xcrun simctl openurl "$device" 'mangalibapp://downloads'
+  sleep 3
+  check_pid "$pid"
+  xcrun simctl io "$device" screenshot "build/$1-downloads.png"
+  echo "FINAL URL downloads $1 same PID $pid"
+}
+runapp cold
+xcrun simctl terminate "$device" "$bundle"
+xcrun simctl ui "$device" appearance dark
+runapp relaunch
+cat > build/CheckUI.swift <<'SWIFTUI'
+import Vision
+import Foundation
+for path in CommandLine.arguments.dropFirst() {
+    let ocr = VNRecognizeTextRequest()
+    ocr.recognitionLevel = .accurate
+    ocr.recognitionLanguages = ["ru-RU","en-US"]
+    do {
+        try VNImageRequestHandler(url:URL(fileURLWithPath:path),options:[:]).perform([ocr])
+        let lines = (ocr.results ?? []).compactMap{$0.topCandidates(1).first?.string}.joined(separator:" ").lowercased()
+        let matched = ["лента","загрузки","скачанные","библиотека","история","настройки","скачать","главы","закрыть","офлайн","подборки","поиск"].filter{lines.contains($0)}
+        print("FINAL screenshot",path,"UI labels",matched)
+    } catch { print("OCR unavailable for",path,error.localizedDescription) }
+}
+SWIFTUI
+xcrun swift build/CheckUI.swift build/cold.png build/cold-downloads.png build/relaunch.png build/relaunch-downloads.png
+echo 'FINAL simulator smoke test finished'
