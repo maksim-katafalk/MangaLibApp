@@ -312,7 +312,7 @@ struct QuickDownloads:View {
                     }
                     .menuIndicator(.hidden).buttonStyle(.plain)
                     .listRowInsets(EdgeInsets(top:0,leading:0,bottom:0,trailing:0))
-                    .accessibilityAccentRow("Быстрый выбор")
+                    .accessibilityLabel("Быстрый выбор")
                 } footer: {
                     Text("В автоматическом режиме берётся один перевод каждой главы с приоритетом текущей команды. Готовые и уже добавленные главы пропускаются.")
                 }
