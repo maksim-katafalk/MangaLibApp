@@ -120,7 +120,6 @@ cat > build/Progress.plist <<EOF
 <key>CFBundleShortVersionString</key><string>0.9.5</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
-<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 <key>MinimumOSVersion</key><string>18.0</string>
 <key>NSExtension</key><dict><key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string></dict>
 </dict></plist>
@@ -142,13 +141,25 @@ import plistlib,sys
 app = Path(sys.argv[1])
 catalog = plistlib.loads(Path("build/IconInfo.plist").read_bytes())
 assert (app/"Assets.car").stat().st_size > 0
+# Current actool emits CFBundleIconName without standalone alternate
+# filenames. Keep the system catalog and supply the matching PNG fallbacks.
+import copy
+phone = copy.deepcopy(catalog["CFBundleIcons"])
 for platform in ("CFBundleIcons","CFBundleIcons~ipad"):
-    group = catalog[platform]
+    group = catalog.setdefault(platform,copy.deepcopy(phone))
     assert group["CFBundlePrimaryIcon"]["CFBundleIconName"] == "AppIcon", group
-    alts = group["CFBundleAlternateIcons"]
+    alts = group.setdefault("CFBundleAlternateIcons",copy.deepcopy(phone["CFBundleAlternateIcons"]))
+    sizes = ["60"] if platform=="CFBundleIcons" else ["60","76","83.5"]
     for key in ["Noir","Paper","Ember","Sun","Classic"]:
-        assert alts[key]["CFBundleIconName"] == key, alts
-        assert any(list(app.glob(base+"*.png")) for base in alts[key]["CFBundleIconFiles"]), alts[key]
+        assert phone["CFBundleAlternateIcons"][key]["CFBundleIconName"] == key
+        entry = alts.setdefault(key,{"CFBundleIconName":key})
+        assert entry.setdefault("CFBundleIconName",key) == key
+        if not entry.get("CFBundleIconFiles"):
+            entry["CFBundleIconFiles"] = [key+size for size in sizes]
+        for base in entry["CFBundleIconFiles"]:
+            assert any(app.glob(base+"*.png")),entry
+        for suffix in ("60@2x","60@3x","76","76@2x","83.5@2x"):
+            assert (app/(key+suffix+".png")).stat().st_size>0
     print("System icons verified",platform,alts["Noir"])
 info = plistlib.loads((app/"Info.plist").read_bytes())
 info.update(catalog)
