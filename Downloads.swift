@@ -289,9 +289,9 @@ struct QuickDownloads:View {
                         Picker("Перевод",selection:$team) {
                             Text("Автоматически").tag("")
                             ForEach(translations,id:\.self) { Text($0).tag($0) }
-                        }.onChange(of:team) { _,_ in selected.removeAll() }
+                        }.actionForeground().onChange(of:team) { _,_ in selected.removeAll() }
                     }
-                    Button { prepare(available) } label: { Label("Скачать все · \(available.count)",systemImage:"arrow.down.circle.fill") }.disabled(available.isEmpty)
+                    Button { prepare(available) } label: { AccentRow("Скачать все · \(available.count)",systemImage:"arrow.down.circle.fill") }.disabled(available.isEmpty)
                     Menu {
                         ForEach([5,10,20],id:\.self) { count in
                             Button("Ближайшие \(count)") {
@@ -303,7 +303,7 @@ struct QuickDownloads:View {
                         Button("Снять выделение",systemImage:"circle") { selected.removeAll() }
                     } label: {
                         HStack(spacing:12) {
-                            Label("Быстрый выбор",systemImage:"checklist")
+                            AccentRow("Быстрый выбор",systemImage:"checklist")
                             Spacer(minLength:0)
                             Image(systemName:"chevron.up.chevron.down").font(.caption.weight(.medium)).foregroundStyle(.secondary)
                         }
@@ -312,7 +312,7 @@ struct QuickDownloads:View {
                     }
                     .menuIndicator(.hidden).buttonStyle(.plain)
                     .listRowInsets(EdgeInsets(top:0,leading:0,bottom:0,trailing:0))
-                    .accessibilityLabel("Быстрый выбор")
+                    .accessibilityAccentRow("Быстрый выбор")
                 } footer: {
                     Text("В автоматическом режиме берётся один перевод каждой главы с приоритетом текущей команды. Готовые и уже добавленные главы пропускаются.")
                 }
@@ -323,7 +323,7 @@ struct QuickDownloads:View {
                             if !selected.insert(e.id).inserted { selected.remove(e.id) }
                         } label: {
                             HStack(spacing:12) {
-                                Image(systemName:taken ? "checkmark.circle" : selected.contains(e.id) ? "checkmark.circle.fill" : "circle")
+                                Image(systemName:taken ? "checkmark.circle" : selected.contains(e.id) ? "checkmark.circle.fill" : "circle").actionForeground()
                                 VStack(alignment:.leading,spacing:3) {
                                     Text(e.lineTitle).lineLimit(2).foregroundStyle(.primary)
                                     Text(e.team).font(.caption).foregroundStyle(.secondary)
@@ -335,7 +335,7 @@ struct QuickDownloads:View {
                 }
             }
             .oledSurface().navigationTitle("Скачать главы").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Закрыть") { dismiss() } }
+            .toolbar { AccentButton("Закрыть") { dismiss() } }
             .searchable(text:$filter,prompt:"Номер или название главы")
             .safeAreaInset(edge:.bottom) {
                 Button { prepare(chosen) } label: {

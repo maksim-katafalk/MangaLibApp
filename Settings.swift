@@ -111,7 +111,7 @@ struct OfflineView:View {
                 ProgressView(value:Double(chapter.done.count),total:Double(max(1,chapter.leaves.count)))
                 Text("Загружено \(chapter.done.count) из \(chapter.leaves.count)").font(.caption)
                 if !chapter.failures.isEmpty && !editing {
-                    Button("Повторить ошибки (\(chapter.failures.count))") { shelf.retry(chapter) }.buttonStyle(.borderless).disabled(incognito)
+                    AccentButton("Повторить ошибки (\(chapter.failures.count))") { shelf.retry(chapter) }.buttonStyle(.borderless).disabled(incognito)
                 }
             }
         }.padding(.vertical,4).swipeActions(edge:.trailing,allowsFullSwipe:false) {
@@ -135,7 +135,7 @@ struct OfflineView:View {
         .safeAreaInset(edge:.bottom) {
             if editing {
                 HStack {
-                    Button(marked == ids ? "Снять выбор" : "Выбрать все") { marked = marked == ids ? [] : ids }
+                    AccentButton(marked == ids ? "Снять выбор" : "Выбрать все") { marked = marked == ids ? [] : ids }
                     Spacer()
                     Button(role:.destructive) { ask(marked) } label: {
                         Label("Удалить · \(marked.count)",systemImage:"trash.fill")
@@ -362,7 +362,7 @@ struct SettingsView:View {
                 }
                 NavigationLink { OfflineView() } label: { AccentRow("Загрузки",systemImage:"arrow.down.circle") }
 
-                Button("Очистить кеш страниц · \(ByteCountFormatter.string(fromByteCount:Int64(cache),countStyle:.file))") {
+                AccentButton("Очистить кеш страниц · \(ByteCountFormatter.string(fromByteCount:Int64(cache),countStyle:.file))") {
                     Task { await PageBytes.shared.clear(); cache = await PageBytes.shared.size() }
                 }
             } header: { Text("На устройстве") } footer: { Text("Обложки и скачанные главы останутся на устройстве.") }

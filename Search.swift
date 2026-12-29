@@ -88,9 +88,9 @@ struct CatalogSearch:View {
             header
             if filters.count > 0 {
                 HStack {
-                    Button("Фильтры · \(filters.count)") { focused = false; filtering = true }
+                    AccentButton("Фильтры · \(filters.count)") { focused = false; filtering = true }
                     Spacer()
-                    Button("Сбросить") { filters = CatalogFilters() }
+                    AccentButton("Сбросить") { filters = CatalogFilters() }
                 }.font(.subheadline.weight(.medium)).padding(.horizontal,20).frame(minHeight:40)
             }
             GeometryReader { proxy in
@@ -116,7 +116,7 @@ struct CatalogSearch:View {
             focused = false
             filtering = true
         } label: {
-            Image(systemName:filters.count > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+            Image(systemName:filters.count > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle").actionForeground()
                 .font(.title2).frame(width:44,height:44).contentShape(Rectangle())
         }.accessibilityLabel("Фильтры").accessibilityValue("Выбрано \(filters.count)")
     }
@@ -150,7 +150,7 @@ struct CatalogSearch:View {
                         Text("Список").tag(1)
                     }
                 } label: {
-                    Image(systemName:rows ? "list.bullet" : (columns == 2 ? "square.grid.2x2" : "square.grid.3x3"))
+                    Image(systemName:rows ? "list.bullet" : (columns == 2 ? "square.grid.2x2" : "square.grid.3x3")).actionForeground()
                         .font(.system(size:18,weight:.medium)).frame(width:44,height:44)
                 }.accessibilityLabel("Отображение поиска")
             }
@@ -293,7 +293,7 @@ private struct FilterSheet:View {
                 selection.wrappedValue = value
             } label: {
                 HStack {
-                    Text(item.1).foregroundStyle(Color.primary)
+                    Text(item.1).foregroundStyle(checked ? Accent.color(accent) : Color.primary)
                     Spacer()
                     Image(systemName:checked ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(checked ? Accent.color(accent) : Color.secondary)
@@ -320,7 +320,7 @@ private struct FilterSheet:View {
             .oledSurface().navigationTitle("Фильтры").navigationBarTitleDisplayMode(.inline)
             .searchable(text:$find,prompt:"Найти жанр")
             .toolbar {
-                ToolbarItem(placement:.cancellationAction) { Button("Отмена") { dismiss() } }
+                ToolbarItem(placement:.cancellationAction) { AccentButton("Отмена") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) { Button("Сбросить") { draft = CatalogFilters(); find = "" } }
             }
             .safeAreaInset(edge:.bottom) {

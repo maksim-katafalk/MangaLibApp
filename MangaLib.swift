@@ -135,7 +135,7 @@ struct Editor: View {
                         if info.count > 1 {
                             Slider(value:Binding(get:{Double(page)},set:{page = Int($0)}),in:1...Double(info.count),step:1)
                         }
-                        Button("Сохранить на MangaLib") { confirm = true }.disabled(page == mark.page)
+                        AccentButton("Сохранить на MangaLib") { confirm = true }.disabled(page == mark.page)
                         if saved && page == mark.page { Label("Сервер подтвердил позицию",systemImage:"checkmark.circle.fill").foregroundStyle(.tint) }
                     }
                     .confirmationDialog("Изменить страницу с \(mark.page) на \(page)?",isPresented:$confirm,titleVisibility:.visible) {
@@ -151,10 +151,10 @@ struct Editor: View {
                         }
                     }
                 }
-                Button("Обновить") { fetch() }
+                AccentButton("Обновить") { fetch() }
             }
             .disabled(api.busy).oledSurface().navigationTitle("Закладка").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Готово") { dismiss() }.disabled(api.busy) }
+            .toolbar { AccentButton("Готово") { dismiss() }.disabled(api.busy) }
         }.interactiveDismissDisabled(api.busy).onAppear { fetch() }.onDisappear { api.issue = nil }
     }
 }

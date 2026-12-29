@@ -123,7 +123,7 @@ struct ServerPanel:View {
                 LabeledContent("Выбран",value:current).font(.subheadline)
                 if measuring { ProgressView("Проверяем ответы…") }
                 else {
-                    Button(debug ? "Проверить все серверы" : "Проверить скорость") {
+                    AccentButton(debug ? "Проверить все серверы" : "Проверить скорость") {
                         results.removeAll()
                         measuring = true
                         key += 1
@@ -205,12 +205,12 @@ struct OfflineInspector:View {
             Section {
                 LabeledContent("Обложки профиля",value:"\(stats.0) из \(stats.1)")
                 LabeledContent("Кеш на устройстве",value:ByteCountFormatter.string(fromByteCount:Int64(stats.2),countStyle:.file))
-                Button("Дозагрузить обложки") { operation = 1; revision += 1 }
+                AccentButton("Дозагрузить обложки") { operation = 1; revision += 1 }
                     .disabled(api.online != true || stats.0 == stats.1 || (wifi && !Shelf.shared.wireless))
-                Button("Обновить сведения") { revision += 1 }
+                AccentButton("Обновить сведения") { revision += 1 }
             } footer: { Text("Учитываются уникальные обложки из истории, загрузок, отслеживаемых и сохранённой библиотеки. Учитывается настройка «Только Wi-Fi».") }
             Section {
-                Button("Проверить скачанные главы") { operation = 2; revision += 1 }
+                AccentButton("Проверить скачанные главы") { operation = 2; revision += 1 }
             } footer: { Text("Проверяем наличие и формат страниц завершённых глав. Файлы останутся без изменений.") }
             if busy { ProgressView("Проверка…") }
             else if !status.isEmpty { Text(status).font(.footnote) }

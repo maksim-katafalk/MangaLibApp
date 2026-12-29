@@ -98,7 +98,7 @@ private struct DebugPanel:View {
             }
             Section {
                 AccentSegments("Задержка",selection:$delay,items:ChapterTest.intervals.map{ ("\($0) с",$0) })
-                Button(due == nil ? "Запланировать уведомление" : "Перенести уведомление",systemImage:"bell.badge") { schedule() }
+                AccentButton(due == nil ? "Запланировать уведомление" : "Перенести уведомление",systemImage:"bell.badge") { schedule() }
                 if let due {
                     HStack { Text("До отправки"); Spacer(); Text(due,style:.timer).monospacedDigit().multilineTextAlignment(.trailing) }
                         .task(id:due) {
@@ -116,7 +116,7 @@ private struct DebugPanel:View {
                 Button {
                     if controller.testing { controller.stopTest() } else { controller.beginTest() }
                 } label: {
-                    Label(controller.testing ? "Завершить проверку" : "Проверить на 30 секунд",systemImage:controller.testing ? "stop.circle" : "play.circle")
+                    AccentRow(controller.testing ? "Завершить проверку" : "Проверить на 30 секунд",systemImage:controller.testing ? "stop.circle" : "play.circle")
                 }.disabled(hidden || privacy || controller.activeJob)
             } header: { Text("Dynamic Island и Live Activities") } footer: {
                 Text(hidden ? "Включите показ загрузок в настройках уведомлений MangaLib." : controller.activeJob ? "Дождитесь окончания загрузки." : "После запуска сверните приложение или заблокируйте экран, чтобы увидеть индикатор.")
@@ -124,7 +124,7 @@ private struct DebugPanel:View {
             Section {
                 NavigationLink { Diagnostics() } label: { AccentRow("Диагностика",systemImage:"stethoscope") }
                 NavigationLink { LogView() } label: { AccentRow("Журнал событий",systemImage:"doc.text.magnifyingglass") }
-                Button("Настройки iOS",systemImage:"gear") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) }
+                AccentButton("Настройки iOS",systemImage:"gear") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) }
             }
         }
         .toggleStyle(AccentSwitchStyle()).oledSurface().navigationTitle("Отладка").navigationBarTitleDisplayMode(.inline)

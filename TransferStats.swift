@@ -55,8 +55,8 @@ struct TransferStats:View {
                     guard api.owner == owner,!Privacy.isOn else { return }
                     document = ReadingFile(ReadingArchive(owner:owner,data:log,origin:origin))
                     exporting = true
-                } label: { Label("Сохранить в файл",systemImage:"square.and.arrow.up") }.disabled(log.days.isEmpty)
-                Button { importing = true } label: { Label("Объединить из файла",systemImage:"square.and.arrow.down") }
+                } label: { AccentRow("Сохранить в файл",systemImage:"square.and.arrow.up") }.disabled(log.days.isEmpty)
+                Button { importing = true } label: { AccentRow("Объединить из файла",systemImage:"square.and.arrow.down") }
                 if !notice.isEmpty { Text(notice).font(.footnote).foregroundStyle(.secondary) }
             }.padding(.top,10)
         } label: { AccentRow("Перенос статистики",systemImage:"arrow.left.arrow.right").foregroundStyle(.tint) }

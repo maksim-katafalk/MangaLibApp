@@ -133,10 +133,10 @@ struct Diagnostics:View {
             Section {
                 rows(connection)
                 if checking { ProgressView("Проверка…") }
-                Button("Проверить MangaLib") { Task { await probe(false) } }
-                Button("Проверить доступ к Google Drive") { Task { await probe(true) } }
+                AccentButton("Проверить MangaLib") { Task { await probe(false) } }
+                AccentButton("Проверить доступ к Google Drive") { Task { await probe(true) } }
                     .disabled(client == nil || sync.busy)
-                Button("Перепроверить сеть и обновить данные") { api.retryConnection() }
+                AccentButton("Перепроверить сеть и обновить данные") { api.retryConnection() }
             } header: { Text("Подключение") } footer: {
                 Text("Проверка Drive запрашивает только список файлов приложения. Копии остаются без изменений.")
             }.disabled(checking || privacy)
@@ -146,12 +146,12 @@ struct Diagnostics:View {
             }.disabled(privacy)
             Section("Система") {
                 rows(system)
-                Button("Обновить сведения") { refreshID += 1 }
+                AccentButton("Обновить сведения") { refreshID += 1 }
             }
             if !privacy {
                 Section {
                     rows(downloads)
-                    Button("Продолжить очередь") {
+                    AccentButton("Продолжить очередь") {
                         queue.wake(api)
                         shelf.schedule()
                         action = "Очередь проверена с учётом настроек сети и загрузок."
@@ -159,7 +159,7 @@ struct Diagnostics:View {
                     if !action.isEmpty { Text(action).font(.footnote).foregroundStyle(.secondary) }
                 } header: { Text("Загрузки") } footer: { Text("В очереди iOS каждая задача соответствует одной странице. Повторить главы с ошибкой можно в разделе «Загрузки».") }
                 Section {
-                    Button(copied ? "Сводка скопирована" : "Скопировать сводку",systemImage:"doc.on.doc") { copy() }
+                    AccentButton(copied ? "Сводка скопирована" : "Скопировать сводку",systemImage:"doc.on.doc") { copy() }
                 } footer: { Text("Только версия, системные параметры, результаты проверок и счётчики очереди. Без данных аккаунта, названий и ключей доступа.") }
             }
         }.oledSurface().navigationTitle("Диагностика").navigationBarTitleDisplayMode(.inline)

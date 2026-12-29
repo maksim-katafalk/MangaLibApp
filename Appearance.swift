@@ -2,7 +2,6 @@ import SwiftUI
 
 // Bind to the preference in actual views (including pushed destinations and sheets).
 struct AccentRow:View {
-    @AppStorage("accent") private var index = Accent.standard
     let title:String
     let systemImage:String
     init(_ title:String,systemImage:String) {
@@ -10,9 +9,38 @@ struct AccentRow:View {
         self.systemImage = systemImage
     }
     var body:some View {
-        let color = Accent.color(index)
-        Label { Text(title).foregroundStyle(color) } icon: {
-            Image(systemName:systemImage).symbolRenderingMode(.monochrome).foregroundStyle(color)
+        Label { Text(title).actionForeground() } icon: {
+            Image(systemName:systemImage).symbolRenderingMode(.monochrome).actionForeground()
+        }
+    }
+}
+
+// Apply the foreground directly to labels that can otherwise inherit
+// a plain button or navigation bar's monochrome foreground.
+private struct ActionForeground:ViewModifier {
+    @AppStorage("accent") private var index = Accent.standard
+    @Environment(\.isEnabled) private var enabled
+    func body(content:Content) -> some View {
+        content.foregroundStyle(enabled ? Accent.color(index) : Color(uiColor:.tertiaryLabel))
+    }
+}
+extension View {
+    func actionForeground() -> some View { modifier(ActionForeground()) }
+}
+
+struct AccentButton:View {
+    let title:String
+    let symbol:String?
+    let action:()->Void
+    init(_ title:String,systemImage:String? = nil,action:@escaping ()->Void) {
+        self.title = title
+        self.symbol = systemImage
+        self.action = action
+    }
+    var body:some View {
+        Button(action:action) {
+            if let symbol { AccentRow(title,systemImage:symbol) }
+            else { Text(title).actionForeground() }
         }
     }
 }
@@ -31,7 +59,7 @@ private struct AccentSwitch:View {
         // The native white thumb needs a distinct track for the monochrome accent.
         let mono = Color(white:scheme == .dark ? 0.54 : 0.21)
         Toggle(isOn:configuration.$isOn) {
-            configuration.label.foregroundStyle(color)
+            configuration.label.actionForeground()
         }.toggleStyle(.switch).tint(index == 0 ? mono : color)
     }
 }

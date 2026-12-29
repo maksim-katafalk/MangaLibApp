@@ -283,13 +283,13 @@ struct Contents:View {
                 SignIn().buttonStyle(.borderless)
             } else if let mark,mark.page > 0,let e = list.first(where:{$0.id == mark.item}) {
                 Button { start(e,Spot(e.id,mark.page)) } label: {
-                    Label("На сайте · гл. \(e.num) · стр. \(mark.page)",systemImage:"bookmark.fill")
+                    AccentRow("На сайте · гл. \(e.num) · стр. \(mark.page)",systemImage:"bookmark.fill")
                 }.font(.footnote).buttonStyle(.borderless)
             }
             if !incognito && !localOnly {
                 HStack {
                     Button { downloading = true } label: {
-                        Label("Скачать главы",systemImage:"arrow.down.circle")
+                        AccentRow("Скачать главы",systemImage:"arrow.down.circle")
                     }
                     Spacer()
                     let count = queue.waiting(api.owner,book.id).count
@@ -419,21 +419,21 @@ struct Contents:View {
             .searchable(text:$filter,prompt:"Номер главы или команда")
             .navigationTitle("О тайтле").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.cancellationAction) { Button("Закрыть") { dismiss() } }
+                ToolbarItem(placement:.cancellationAction) { AccentButton("Закрыть") { dismiss() } }
                 ToolbarItemGroup(placement:.topBarTrailing) {
                     if !incognito {
                         Button {
                             Task { denied = !(await following.toggle(book,api.owner,allEntries)) }
-                        } label: { Image(systemName:following.contains(book,api.owner) ? "bell.fill" : "bell") }
+                        } label: { Image(systemName:following.contains(book,api.owner) ? "bell.fill" : "bell").actionForeground() }
                         .disabled(loading || localOnly || (list.isEmpty && !canWatchFirst)).accessibilityLabel("Следить за главами")
                     }
-                    if let url { ShareLink(item:url,subject:Text(book.title)) }
+                    if let url { ShareLink(item:url,subject:Text(book.title)) { AccentRow("Поделиться",systemImage:"square.and.arrow.up").labelStyle(.iconOnly) } }
                     Menu {
                         Button("Обновить") { version += 1 }
                         if !incognito && !list.isEmpty && !localOnly { Button("Скачать главы") { downloading = true } }
                         Button("Загрузки") { showingQueue = true }
                         if !incognito, (mark?.page ?? 0) > 0 { Button("Изменить закладку") { editing = true } }
-                    } label: { Image(systemName:"ellipsis.circle") }
+                    } label: { Image(systemName:"ellipsis.circle").actionForeground() }
                 }
             }
         }
@@ -460,7 +460,7 @@ struct Contents:View {
         }
         .sheet(isPresented:$downloading) { QuickDownloads(book:book,list:list,mark:mark,local:local) }
         .sheet(isPresented:$showingQueue) {
-            NavigationStack { OfflineView().toolbar { Button("Готово") { showingQueue = false } } }
+            NavigationStack { OfflineView().toolbar { AccentButton("Готово") { showingQueue = false } } }
         }
         .sheet(isPresented:$editing,onDismiss:{version += 1}) { Editor(book:book) }
         .fullScreenCover(item:$reading,onDismiss:{local = incognito ? nil : Spot.read(key); if chosen.isEmpty { selectTranslations([]) } }) { start in
@@ -895,7 +895,7 @@ struct Reader:View {
     }
     @ToolbarContentBuilder private var header:some ToolbarContent {
         ToolbarItem(placement:.cancellationAction) {
-            Button { dismiss() } label: { Image(systemName:"xmark") }.accessibilityLabel("Закрыть читалку")
+            Button { dismiss() } label: { Image(systemName:"xmark").actionForeground() }.accessibilityLabel("Закрыть читалку")
         }
         ToolbarItem(placement:.principal) {
             VStack(spacing:2) {
@@ -922,13 +922,13 @@ struct Reader:View {
                     }
                 }
                 if filter && !hidden.isEmpty { Toggle("Показать скрытые (\(hidden.count))",isOn:Binding(get:{revealing},set:setRevealing)) }
-            } label: { Image(systemName:"slider.horizontal.3") }.accessibilityLabel("Настройки чтения")
-            if incognito { Image(systemName:"eye.slash.fill") }
-            else if edition?.inferred == true { Image(systemName:"iphone").accessibilityLabel("Позиция только на устройстве") }
-            else if offline { Image(systemName:"arrow.down.circle.fill") }
+            } label: { Image(systemName:"slider.horizontal.3").actionForeground() }.accessibilityLabel("Настройки чтения")
+            if incognito { Image(systemName:"eye.slash.fill").actionForeground() }
+            else if edition?.inferred == true { Image(systemName:"iphone").actionForeground().accessibilityLabel("Позиция только на устройстве") }
+            else if offline { Image(systemName:"arrow.down.circle.fill").actionForeground() }
             else if adding { ProgressView() }
             else if edition != nil,mark != nil {
-                Button { confirm = true } label: { Image(systemName:"bookmark.fill") }
+                Button { confirm = true } label: { Image(systemName:"bookmark.fill").actionForeground() }
                     .accessibilityLabel(positionSaved ? "Позиция сохранена" : "Сохранить на сайте").disabled(!ready)
             } else if let e = edition, api.user != nil {
                 Menu {
@@ -938,7 +938,7 @@ struct Reader:View {
                         }
                         if api.folders.count < 2 { Text("Обновите библиотеку") }
                     }
-                } label: { Image(systemName:"bookmark") }.disabled(!ready)
+                } label: { Image(systemName:"bookmark").actionForeground() }.disabled(!ready)
             }
         }
     }

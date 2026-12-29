@@ -84,7 +84,7 @@ struct SyncPanel:View {
         } else {
             Button(action:startLogin) {
                 HStack {
-                    Text("Войти через Google")
+                    Text("Войти через Google").actionForeground()
                     Spacer()
                 }.contentShape(Rectangle())
             }
@@ -100,7 +100,7 @@ struct SyncPanel:View {
                     if setupError {
                         Text("Введите полный Client ID для iOS.").font(.footnote).foregroundStyle(.red)
                     }
-                    Button("Сохранить и войти") {
+                    AccentButton("Сохранить и войти") {
                         guard let client = GoogleClient.validated(draft) else { setupError = true; return }
                         customClient = client
                         pendingClient = client
@@ -113,7 +113,7 @@ struct SyncPanel:View {
                 }
                 Section {
                     LabeledContent("Bundle ID") { Text(bundle).font(.footnote).textSelection(.enabled) }
-                    Button("Скопировать Bundle ID") { UIPasteboard.general.string = bundle }
+                    AccentButton("Скопировать Bundle ID") { UIPasteboard.general.string = bundle }
                     Link("Создать клиент Google",destination:URL(string:"https://console.cloud.google.com/auth/overview/personal")!)
                     Link("Включить Google Drive API",destination:URL(string:"https://console.cloud.google.com/apis/library/drive.googleapis.com")!)
                 } header: {
@@ -122,7 +122,7 @@ struct SyncPanel:View {
                     Text("Создайте клиент iOS с указанным Bundle ID и включите Drive API в том же проекте. Скопируйте Client ID в поле выше. Доступ ограничен папкой приложения.")
                 }
             }.oledSurface().navigationTitle("Подключение Google").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Закрыть") { showSetup = false } } }
+                .toolbar { ToolbarItem(placement:.cancellationAction) { AccentButton("Закрыть") { showSetup = false } } }
         }
     }
     private func disconnect() {
@@ -152,7 +152,7 @@ struct SyncPanel:View {
                             HStack {
                                 AccentRow(title(name),systemImage:"clock.arrow.circlepath")
                                 Spacer()
-                                Image(systemName:"arrow.uturn.backward").foregroundStyle(.secondary)
+                                Image(systemName:"arrow.uturn.backward").actionForeground()
                             }.contentShape(Rectangle())
                         }.disabled(store.busy || privacy || api.owner != owner)
                     }
@@ -184,7 +184,7 @@ struct SyncPanel:View {
                     Picker("Где хранить",selection:$folder) {
                         Text("Google Drive").tag(false)
                         Text("Папка").tag(true)
-                    }.foregroundStyle(Accent.color(accent))
+                    }.actionForeground()
                     connection
                 }
             } footer: {
@@ -225,7 +225,7 @@ struct SyncPanel:View {
                 if connected || (store.displayedOwner == owner && (store.busy || !store.status.isEmpty)) {
                     Section {
                         if connected {
-                            Button("Синхронизировать сейчас") { store.run(api,automatic:false) }.disabled(store.busy)
+                            AccentButton("Синхронизировать сейчас") { store.run(api,automatic:false) }.disabled(store.busy)
                             if last > 0 { LabeledContent("Последний обмен",value:Date(timeIntervalSince1970:last).formatted(date:.abbreviated,time:.shortened)) }
                         }
                         if store.displayedOwner == owner && !store.status.isEmpty {

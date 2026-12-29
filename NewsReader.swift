@@ -187,7 +187,7 @@ private struct NewsReader:View {
             }.padding(.horizontal,20).padding(.bottom,24)
         }
         .navigationTitle("Новости сайта").navigationBarTitleDisplayMode(.inline).tint(Accent.color(accent))
-        .toolbar { ToolbarItem(placement:.topBarTrailing) { ShareLink(item:item.link,subject:Text(item.title)) } }
+        .toolbar { ToolbarItem(placement:.topBarTrailing) { ShareLink(item:item.link,subject:Text(item.title)) { AccentRow("Поделиться",systemImage:"square.and.arrow.up").labelStyle(.iconOnly) } } }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge:.bottom,spacing:0) {
             if model.loaded && !model.closed && account != nil && !incognito { composer }
@@ -239,7 +239,7 @@ private struct NewsReader:View {
         }
         if let message = model.commentError { Text(message).font(.footnote).foregroundStyle(.secondary) }
         if model.nextPage != nil && !model.busy {
-            Button(model.commentError == nil ? "Показать ещё" : "Повторить загрузку") {
+            AccentButton(model.commentError == nil ? "Показать ещё" : "Повторить загрузку") {
                 Task { await model.more(api,item.id) }
             }.disabled(model.sending || api.online != true)
         }
@@ -265,12 +265,12 @@ private struct NewsReader:View {
                 Label(target.name,systemImage:"arrowshape.turn.up.left").font(.caption).foregroundStyle(.secondary)
             }
             if row.spoiler && !revealed.contains(row.id) {
-                Button("Показать спойлер") { revealed.insert(row.id) }
+                AccentButton("Показать спойлер") { revealed.insert(row.id) }
             } else { Text(row.text).font(.callout).textSelection(.enabled) }
             HStack(spacing:18) {
                 vote(row.likes,id:row.id,own:row.author == account)
                 if !model.closed && account != nil {
-                    Button("Ответить") { reply = row; typing = true }.disabled(!canAct)
+                    AccentButton("Ответить") { reply = row; typing = true }.disabled(!canAct)
                 }
             }.font(.footnote.weight(.medium))
             Divider()
@@ -282,7 +282,7 @@ private struct NewsReader:View {
                 HStack {
                     Label("Ответ для \(reply.name)",systemImage:"arrowshape.turn.up.left").lineLimit(1)
                     Spacer()
-                    Button("Отмена") { self.reply = nil }.disabled(model.sending)
+                    AccentButton("Отмена") { self.reply = nil }.disabled(model.sending)
                 }.font(.footnote)
             }
             HStack(alignment:.bottom,spacing:12) {
@@ -298,7 +298,7 @@ private struct NewsReader:View {
                             typing = false
                         }
                     }
-                } label: { Image(systemName:"arrow.up.circle.fill").font(.system(size:34)).frame(width:44,height:44) }
+                } label: { Image(systemName:"arrow.up.circle.fill").actionForeground().font(.system(size:34)).frame(width:44,height:44) }
                     .disabled(!canAct || draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                     .accessibilityLabel("Отправить комментарий")
             }
@@ -315,7 +315,7 @@ private struct NewsImage:View {
     var body:some View {
         Group {
             if let picture { Image(uiImage:picture).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius:14)) }
-            else if failed && api.online == true { Button("Повторить загрузку изображения") { retry += 1 }.font(.footnote) }
+            else if failed && api.online == true { AccentButton("Повторить загрузку изображения") { retry += 1 }.font(.footnote) }
             else if api.online == true { ProgressView().frame(maxWidth:.infinity,minHeight:90) }
         }.task(id:"\(retry).\(api.network.revision)") {
             guard picture == nil,api.online == true else { return }

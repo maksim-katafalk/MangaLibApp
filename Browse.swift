@@ -180,7 +180,7 @@ struct Home:View {
     var body:some View {
         syncedTabs.tint(Accent.color(accent)).onOpenURL(perform:openLink)
         .sheet(isPresented:$showDownloads) {
-            NavigationStack { OfflineView().toolbar { ToolbarItem(placement:.cancellationAction) { Button("Закрыть") { showDownloads = false } } } }
+            NavigationStack { OfflineView().toolbar { ToolbarItem(placement:.cancellationAction) { AccentButton("Закрыть") { showDownloads = false } } } }
         }
         .alert("Остановить загрузку? Готовые главы останутся на устройстве.",
              isPresented:Binding(get:{stopJob != nil},set:{if !$0 {stopJob = nil}}),presenting:stopJob) { id in
@@ -202,7 +202,7 @@ struct SignIn:View {
             if api.hasLogin { api.retryConnection() }
             else { flow = Login() }
         } label: {
-            let title = Label(api.hasLogin ? "Повторить подключение" : "Войти через LibSocial",systemImage:"person.crop.circle")
+            let title = AccentRow(api.hasLogin ? "Повторить подключение" : "Войти через LibSocial",systemImage:"person.crop.circle")
             if card {
                 VStack(alignment:.leading,spacing:9) {
                     if api.busy || api.restoring { ProgressView("Обновляем профиль…") } else { title.font(.headline).foregroundStyle(.tint) }
@@ -225,7 +225,7 @@ struct SignIn:View {
                     }
                 }
                 .navigationTitle("LibSocial").navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("Закрыть") { flow = nil } }
+                .toolbar { AccentButton("Закрыть") { flow = nil } }
             }
         }
     }

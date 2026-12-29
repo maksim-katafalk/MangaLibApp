@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct TranslationChooser:View {
+    @AppStorage("accent") private var accent = Accent.standard
     let groups:[TranslationGroup]
     let preferred:String?
     let picks:Set<String>
@@ -11,10 +12,10 @@ struct TranslationChooser:View {
             List {
                 Section {
                     Button { apply([]) } label: {
-                        Label("Автоматически",systemImage:picks.isEmpty ? "checkmark.circle.fill" : "circle")
+                        AccentRow("Автоматически",systemImage:picks.isEmpty ? "checkmark.circle.fill" : "circle")
                     }
                     Button { apply(["*"]) } label: {
-                        Label("Все переводы",systemImage:picks.contains("*") ? "checkmark.circle.fill" : "circle")
+                        AccentRow("Все переводы",systemImage:picks.contains("*") ? "checkmark.circle.fill" : "circle")
                     }
                 } footer: {
                     if let preferred { Text("Основной перевод · \(preferred)").bold() }
@@ -32,7 +33,7 @@ struct TranslationChooser:View {
                         } label: {
                             HStack {
                                 Image(systemName:on ? "checkmark.circle.fill" : "circle").foregroundStyle(.tint)
-                                Text(group.label).foregroundStyle(.primary)
+                                Text(group.label).foregroundStyle(on ? Accent.color(accent) : Color.primary)
                                 Spacer()
                                 Text("\(group.count)").foregroundStyle(.secondary).monospacedDigit()
                             }.contentShape(Rectangle())

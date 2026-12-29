@@ -137,7 +137,7 @@ struct EditAccount:View {
             if let message = issue {
                 Section {
                     Text(message).font(.footnote).foregroundStyle(.secondary)
-                    if baseline == nil { Button("Повторить") { attempt += 1 } }
+                    if baseline == nil { AccentButton("Повторить") { attempt += 1 } }
                 }
             }
             if baseline != nil {
@@ -151,7 +151,7 @@ struct EditAccount:View {
                             }.frame(width:128,height:128).clipShape(Circle())
                             Spacer()
                         }
-                        PhotosPicker(selection:$picker,matching:.images) { Label("Выбрать фото",systemImage:"photo") }
+                        PhotosPicker(selection:$picker,matching:.images) { AccentRow("Выбрать фото",systemImage:"photo") }
                         if processing { ProgressView() }
                     } footer: { Text("На аватар попадёт квадрат по центру фото. Будет отправлено статичное изображение без исходных метаданных.") }
                 } else {
@@ -159,7 +159,7 @@ struct EditAccount:View {
                     Section("О себе") { TextField("Описание",text:$about,axis:.vertical).lineLimit(4...12) }
                 }
                 Section {
-                    Button("Сохранить") { confirm = true }.disabled(!changed || processing || api.online != true)
+                    AccentButton("Сохранить") { confirm = true }.disabled(!changed || processing || api.online != true)
                     if busy { ProgressView("Сохранение…") }
                     if api.online == false { Text(ConnectionNotice.offline).foregroundStyle(.secondary) }
                 }

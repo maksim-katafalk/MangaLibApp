@@ -117,7 +117,7 @@ struct LibraryView:View {
                     if !downloaded { Toggle("Есть скачанные главы",isOn:$onlyLocal) }
                     if filter != 3 { Toggle("Только закреплённые",isOn:$onlyPinned) }
                 } footer: { Text("Условия применяются вместе в выбранной папке. Удерживайте обложку в библиотеке, чтобы закрепить тайтл сверху.") }
-                Button("Сбросить фильтры") { reset() }.disabled(!filtered)
+                AccentButton("Сбросить фильтры") { reset() }.disabled(!filtered)
             }.toggleStyle(AccentSwitchStyle())
             .oledSurface().navigationTitle("Фильтры").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Готово") { filtering = false } } }
@@ -289,7 +289,7 @@ struct LibraryView:View {
                 Button { api.retryConnection() } label: { Label(api.online == false ? ConnectionNotice.offline : "Обновить библиотеку",systemImage:"arrow.clockwise") }
             } else if api.user == nil && !api.busy && !api.restoring { SignIn().buttonStyle(.bordered) }
             if pending.entries.contains(where:{$0.owner == api.owner}), !privacy, api.user != nil {
-                Button("Синхронизировать офлайн-прогресс") { Task { await pending.drain(api) } }
+                AccentButton("Синхронизировать офлайн-прогресс") { Task { await pending.drain(api) } }
             }
             if let message = api.warning { Text(message).foregroundStyle(.orange).font(.footnote) }
         }
@@ -322,13 +322,13 @@ struct LibraryView:View {
                 }
                 if !downloaded && api.busy { ProgressView().frame(maxWidth:.infinity) }
                 else if !downloaded && api.online == true && api.more && !scanning && !api.restoring {
-                    Button("Загрузить ещё") { api.perform { try await api.load(api.folder,append:true) } }.frame(maxWidth:.infinity)
+                    AccentButton("Загрузить ещё") { api.perform { try await api.load(api.folder,append:true) } }.frame(maxWidth:.infinity)
                 }
             }.padding(.horizontal,16).padding(.vertical,10)
         }.background(Color(uiColor:.systemBackground)).oledSurface().navigationTitle("Библиотека")
         .toolbar {
             ToolbarItemGroup(placement:.topBarTrailing) {
-                if editing { Button("Готово") { finish() } }
+                if editing { AccentButton("Готово") { finish() } }
                 else {
                     Button { filtering = true } label: {
                         Image(systemName:filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle").foregroundStyle(Accent.color(accent))
@@ -384,7 +384,7 @@ private struct UpdatesView:View {
                         Button("Просмотрено",systemImage:"checkmark") { following.acknowledge(api.owner,[entry.id]) }.tint(Accent.color(accent)).disabled(privacy)
                     }
                 }
-            }.oledSurface().navigationTitle("Обновления").toolbar { Button("Готово") { dismiss() } }
+            }.oledSurface().navigationTitle("Обновления").toolbar { AccentButton("Готово") { dismiss() } }
             .task { await following.check(manual:true) }
             .refreshable { await following.check(manual:true) }
             .sheet(item:$selected) { Contents(book:$0) }

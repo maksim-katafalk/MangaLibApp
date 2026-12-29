@@ -140,12 +140,12 @@ struct LogView:View {
             if !privacy {
                 Section {
                     ShareLink(item:DiagnosticFile(data:Data(output.utf8)),preview:SharePreview("MangaLib-Log.txt",image:Image(systemName:"doc.text"))) {
-                        Label("Поделиться файлом",systemImage:"square.and.arrow.up")
+                        AccentRow("Поделиться файлом",systemImage:"square.and.arrow.up")
                     }.disabled(rows.isEmpty)
                     Button {
                         UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier:output]],options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(300)])
                         copied = true
-                    } label: { Label(copied ? "Скопировано" : "Скопировать текст",systemImage:copied ? "checkmark" : "doc.on.doc") }
+                    } label: { AccentRow(copied ? "Скопировано" : "Скопировать текст",systemImage:copied ? "checkmark" : "doc.on.doc") }
                     .disabled(rows.isEmpty)
                     .task(id:copied) { if copied { try? await Task.sleep(for:.seconds(2)); copied = false } }
                 } footer: { Text(summary) }

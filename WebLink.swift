@@ -41,7 +41,7 @@ struct WebLink:View {
     var body:some View {
         Button { visible = true } label: {
             HStack {
-                Label(title,systemImage:symbol)
+                AccentRow(title,systemImage:symbol)
                 Spacer(minLength:6)
                 Image(systemName:"arrow.up.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
