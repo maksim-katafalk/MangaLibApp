@@ -381,6 +381,9 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
     @Published var folders = [0:"Все папки"]
     @Published var folder = 0
     @Published var books: [Book] = []
+    @Published var libraryRevision = 0
+    var bookmarkWrites = Set<String>()
+    @Published var guestBooks = (try? JSONDecoder().decode([Book].self,from:UserDefaults.standard.data(forKey:"guest.books") ?? Data())) ?? []
     @Published var more = false
     @Published var avatar: URL?
     private var generation = 0
@@ -440,7 +443,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         session = next
         do { try next.save(); warning = nil } catch { EventLog.shared.write(.account,"Не удалось сохранить сессию",error:error); warning = error.localizedDescription }
     }
-    func request(_ path: String, query: [String:String] = [:], body: Object? = nil, auth: Bool = true, retry: Bool = true, fields:[String] = [], extra:[URLQueryItem] = [], wifiOnly:Bool = false, profileID:Int? = nil, jpeg:Data? = nil) async throws -> Object {
+    func request(_ path: String, query: [String:String] = [:], body: Object? = nil, auth: Bool = true, retry: Bool = true, fields:[String] = [], extra:[URLQueryItem] = [], wifiOnly:Bool = false, profileID:Int? = nil, jpeg:Data? = nil, deletingBookmark:Int? = nil) async throws -> Object {
         guard let base = URL(string:"https://api.cdnlibs.org/api"+path), base.host == "api.cdnlibs.org" else { throw Problem("Неверный адрес запроса.") }
         let began = ProcessInfo.processInfo.systemUptime
         if let uid = profileID {
@@ -476,12 +479,20 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
             r.httpBody = try JSONSerialization.data(withJSONObject:body)
             r.setValue("application/json",forHTTPHeaderField:"Content-Type")
         }
+        if let id = deletingBookmark {
+            guard id > 0,auth,user != nil,online == true,!Privacy.isOn,path == "/bookmarks/\(id)",
+                  body?["media_type"] as? String == "manga",jpeg == nil,profileID == nil else {
+                throw Problem("Удалить закладку сейчас нельзя. Проверьте подключение и профиль.")
+            }
+            r.httpMethod = "DELETE"
+        }
         try Task.checkCancellation()
         if online == false && body == nil { throw URLError(.notConnectedToInternet) }
         if path == "/bookmarks", body != nil, Privacy.isOn { throw Problem("Включён приватный режим.") }
         let area:LogArea = (profileID != nil || path.hasPrefix("/auth/") || path.hasPrefix("/user/")) ? .account : path.hasPrefix("/bookmarks") ? .sync : discussion ? .news : .network
         let operation:StaticString
-        if jpeg != nil { operation = "Загрузка аватара" }
+        if deletingBookmark != nil { operation = "Удаление закладки" }
+        else if jpeg != nil { operation = "Загрузка аватара" }
         else if profileID != nil { operation = "Изменение профиля" }
         else if path.hasSuffix("/chapters") { operation = "Оглавление" }
         else if path.hasSuffix("/chapter") { operation = "Страницы главы" }
@@ -517,7 +528,8 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
                     try await task.value
                 }
             }
-            return try await request(path,query:query,body:body,auth:true,retry:false,fields:fields,extra:extra,wifiOnly:wifiOnly,profileID:profileID,jpeg:jpeg)
+            guard generation == epoch else { throw CancellationError() }
+            return try await request(path,query:query,body:body,auth:true,retry:false,fields:fields,extra:extra,wifiOnly:wifiOnly,profileID:profileID,jpeg:jpeg,deletingBookmark:deletingBookmark)
         }
         if let message = ConnectionNotice.http(status) {
             EventLog.shared.write(area,"Ошибка HTTP",failed:true,code:status)
@@ -531,6 +543,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         default: stage = profileID != nil ? "Профиль" : discussion ? "Новости" : (path.hasPrefix("/bookmarks/folder/") ? "Папки" : "Чтение")
         }
         guard (200...299).contains(status) else { EventLog.shared.write(area,"Ошибка HTTP",failed:true,code:status); throw Problem("\(stage) · HTTP \(status). " + ([400,401].contains(status) ? "Войдите заново." : "Обновите данные и проверьте соединение.")) }
+        if deletingBookmark != nil { return [:] } // Caller verifies the resulting membership with GET.
         if discussion && body != nil && bytes.isEmpty { return [:] }
         guard let result = (try? JSONSerialization.jsonObject(with:bytes)) as? Object else { EventLog.shared.write(area,"Неизвестный формат ответа",failed:true); throw Problem("\(stage) · неожиданный ответ. Проверьте данные на сайте.") }
         return result
@@ -564,14 +577,15 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
     func load(_ selected: Int, append: Bool = false) async throws {
         guard let user else { return }
         let ticket = network.revision
+        let revision = libraryRevision
         let p = append ? page+1 : 1
         let result = try await request("/bookmarks",query:["user_id":String(user),"page":String(p),"status":String(selected),"sort_by":"updated_at","sort_type":"desc"])
         guard let rows = result["data"] as? [Object] else { throw Problem("Изменился формат библиотеки.") }
         var list = append ? books : []
-        let incoming = rows.compactMap(Book.init)
-        if !rows.isEmpty && incoming.isEmpty { throw Problem("Не удалось прочитать тайтлы.") }
+        let incoming = rows.filter { (number($0["status"]) ?? 1) > 0 }.compactMap(Book.init)
+        if rows.contains(where:{(number($0["status"]) ?? 1) > 0}) && incoming.isEmpty { throw Problem("Не удалось прочитать тайтлы.") }
         for book in incoming where !list.contains(where:{$0.id == book.id}) { list.append(book) }
-        guard ticket == network.revision else { throw CancellationError() }
+        guard ticket == network.revision,revision == libraryRevision,self.user == user else { throw CancellationError() }
         connectionError = nil
         folder = selected
         page = p

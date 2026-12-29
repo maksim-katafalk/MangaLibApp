@@ -61,6 +61,117 @@ private struct ShelfTile:View {
     }
 }
 
+struct LibraryRemoval:Identifiable {
+    let book:Book
+    let owner:Int
+    var id:String { book.id }
+}
+struct RemoveBookmark:ViewModifier {
+    @Binding var pending:LibraryRemoval?
+    @EnvironmentObject private var api:Service
+    @State private var failure:String?
+    var removed:()->Void = {}
+    func body(content:Content) -> some View {
+        content.alert("Убрать из библиотеки?",isPresented:Binding(get:{ pending != nil },set:{ if !$0 { pending = nil } }),presenting:pending) { choice in
+            Button("Отмена",role:.cancel) {}
+            Button("Удалить",role:.destructive) {
+                Task {
+                    do {
+                        try await api.removeFromLibrary(choice.book,uid:choice.owner)
+                        if api.owner == choice.owner { removed() }
+                    } catch { failure = api.explain(error) }
+                }
+            }
+        } message: { choice in
+            if choice.owner == 0 {
+                Text("«\(choice.book.title)» исчезнет из библиотеки на устройстве. История и скачанные главы останутся.")
+            } else {
+                Text("Закладка «\(choice.book.title)» и её прогресс на сайте MangaLib будут удалены. На сайте также может сброситься оценка. История и скачанные главы на устройстве останутся.")
+            }
+        }.alert("Не удалось убрать тайтл",isPresented:Binding(get:{failure != nil},set:{if !$0 { failure = nil }})) {
+            Button("Закрыть") {}
+        } message: { Text(failure ?? "") }
+    }
+}
+
+struct TitleButtons:View {
+    let book:Book
+    let url:URL?
+    @Binding var mark:Mark?
+    let checking:Bool
+    let failed:Bool
+    let retry:()->Void
+    @EnvironmentObject private var api:Service
+    @AppStorage("accent") private var accent = Accent.standard
+    @AppStorage("privateReading") private var privacy = false
+    @State private var removal:LibraryRemoval?
+    @State private var working = false
+    @State private var site = false
+    @State private var error:String?
+    private var guest:Bool { !api.hasLogin && api.user == nil }
+    private var member:Bool {
+        if guest { return api.guestBooks.contains{$0.id == book.id} }
+        if mark != nil { return true }
+        return (checking || api.online != true || failed) && api.books.contains{$0.id == book.id}
+    }
+    private func icon(_ symbol:String,selected:Bool = false) -> some View {
+        Image(systemName:symbol).font(.body.weight(.medium))
+            .foregroundStyle(selected ? Accent.ink(accent) : Accent.color(accent))
+            .frame(width:48,height:36)
+            .background(selected ? Accent.fill(accent) : Color(uiColor:.tertiarySystemFill),in:RoundedRectangle(cornerRadius:10,style:.continuous))
+            .frame(height:44).contentShape(Rectangle())
+    }
+    private func add(_ folder:Int,uid:Int) {
+        guard !working else { return }
+        working = true
+        Task {
+            defer { working = false }
+            do {
+                let fresh = try await api.addToLibrary(book,folder:folder,uid:uid)
+                if api.user == uid { mark = fresh }
+            } catch { error = api.explain(error) }
+        }
+    }
+    @ViewBuilder private var bookmark:some View {
+        if member {
+            Button { removal = LibraryRemoval(book:book,owner:api.owner) } label: { icon("bookmark.fill",selected:true) }
+                .accessibilityLabel("Убрать из библиотеки")
+        } else if guest {
+            Button {
+                do { try api.changeGuest(book,adding:true) }
+                catch { self.error = api.explain(error) }
+            } label: { icon("bookmark") }.accessibilityLabel("Добавить в библиотеку на устройстве")
+        } else if failed {
+            Button(action:retry) { icon("arrow.clockwise") }.accessibilityLabel("Повторить проверку закладки")
+        } else if let uid = api.user {
+            Menu {
+                Section("Добавить в библиотеку MangaLib") {
+                    ForEach(api.folders.keys.filter{$0 > 0}.sorted(),id:\.self) { id in
+                        Button(api.folders[id] ?? "Папка") { add(id,uid:uid) }
+                    }
+                    if api.folders.count < 2 { Button("Обновить папки") { api.perform { try await api.reload() } } }
+                }
+            } label: { icon("bookmark") }.accessibilityLabel("Добавить в библиотеку")
+        }
+    }
+    var body:some View {
+        HStack(spacing:8) {
+            if !privacy {
+                bookmark.disabled(working || (!guest && (checking || api.online != true || api.user == nil)))
+            }
+            if let url {
+                Button { site = true } label: { icon("safari") }.accessibilityLabel("Открыть на сайте")
+                    .fullScreenCover(isPresented:$site) { InAppSafari(url:url).ignoresSafeArea() }
+            }
+            if working { ProgressView().controlSize(.small) }
+        }.buttonStyle(.plain)
+        .modifier(RemoveBookmark(pending:$removal,removed:{mark = nil}))
+        .alert("Не удалось добавить тайтл",isPresented:Binding(get:{error != nil},set:{if !$0 {error = nil}})) {
+            Button("Закрыть") {}
+        } message: { Text(error ?? "") }
+    }
+}
+
 struct LibraryView:View {
     @EnvironmentObject private var api:Service
     @ObservedObject private var pending = OfflineSync.shared
@@ -71,6 +182,7 @@ struct LibraryView:View {
     @AppStorage("library.sort") private var sort = 0
     @AppStorage("privateReading") private var privacy = false
     @AppStorage("accent") private var accent = Accent.standard
+    @State private var removal:LibraryRemoval?
     @State private var snapshot = [Book]()
     @State private var snapshotOwner = -1
     @State private var downloaded = false
@@ -175,10 +287,14 @@ struct LibraryView:View {
     private func finish() { selection.removeAll(); editing = false }
     private func visible(_ files:[SavedChapter],_ counts:[String:Int]) -> [Book] {
         var seen = Set<String>()
-        var books = downloaded ? files.map(\.book) : api.books
+        let library = api.hasLogin || api.user != nil ? api.books : api.guestBooks
+        var books = downloaded ? files.map(\.book) : library
         if !downloaded && api.folder == 0 && api.hasLogin && snapshotOwner == api.owner &&
               (api.online != true || api.connectionError != nil || api.restoring) { books += snapshot }
-        if !downloaded && api.folder == 0 { books += tracked.map(\.book) + files.map(\.book) + pinBooks }
+        // Downloading, pinning and subscribing do not create library entries.
+        if !downloaded && api.folder == 0,api.more,snapshotOwner == api.owner {
+            books += snapshot.filter { pins.contains($0.id) }
+        }
         let local = Set(files.map { $0.book.id })
         let q = term
         books = books.filter { b in
@@ -299,13 +415,14 @@ struct LibraryView:View {
         let files = available
         let counts = news
         let books = visible(files,counts)
+        let members = Set((api.hasLogin ? api.books : api.guestBooks).map(\.id))
         let sizes = Dictionary(grouping:files,by:{$0.book.id}).mapValues{$0.count}
         let unread = counts.values.reduce(0,+)
         ScrollView {
             VStack(alignment:.leading,spacing:16) {
                 controls(files.count)
                 if books.isEmpty && !scanning && (!api.busy || downloaded) {
-                    ContentUnavailableView(filtered ? "Ничего не найдено" : downloaded ? "Нет скачанных тайтлов" : "Тайтлов пока нет",systemImage:downloaded ? "arrow.down.circle" : "books.vertical",description:Text(filtered ? "Сбросьте фильтр, чтобы увидеть все тайтлы." : downloaded ? "Скачайте главы в карточке тайтла." : "Добавьте закладку или включите отслеживание в карточке тайтла."))
+                    ContentUnavailableView(filtered ? "Ничего не найдено" : downloaded ? "Нет скачанных тайтлов" : "Тайтлов пока нет",systemImage:downloaded ? "arrow.down.circle" : "books.vertical",description:Text(filtered ? "Сбросьте фильтр, чтобы увидеть все тайтлы." : downloaded ? "Скачайте главы в карточке тайтла." : "Нажмите на закладку под названием тайтла, чтобы добавить его сюда."))
                 }
                 LazyVGrid(columns:useRows ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum:102,maximum:174),spacing:12,alignment:.top)],alignment:.leading,spacing:16) {
                     ForEach(books) { book in
@@ -316,6 +433,11 @@ struct LibraryView:View {
                             if !editing && !privacy {
                                 Button(pins.contains(book.id) ? "Открепить" : "Закрепить",
                                        systemImage:pins.contains(book.id) ? "pin.slash" : "pin") { togglePin(book) }
+                                if !downloaded || members.contains(book.id) {
+                                    Button("Убрать из библиотеки",systemImage:"bookmark.slash",role:.destructive) {
+                                        removal = LibraryRemoval(book:book,owner:api.owner)
+                                    }.disabled(api.hasLogin && (api.online != true || api.user == nil))
+                                }
                             }
                         }
                     }
@@ -342,6 +464,8 @@ struct LibraryView:View {
             }
         }
         .onChange(of:api.online) { _,_ in localState() }
+        .modifier(RemoveBookmark(pending:$removal))
+        .onChange(of:api.libraryRevision) { _,_ in localState() }
         .task(id:scanKey) { await scan() }
         .sheet(isPresented:$filtering) { filters }
         .safeAreaInset(edge:.bottom) { if editing { actions(books) } }

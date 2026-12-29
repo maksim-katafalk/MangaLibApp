@@ -99,12 +99,12 @@ struct ServerPanel:View {
         } label: {
             HStack {
                 VStack(alignment:.leading,spacing:4) {
-                    Text(name).foregroundStyle(manual == host ? color : Color.primary)
-                    if !host.isEmpty { Text(host).foregroundStyle(.secondary).font(.caption) }
+                    Text(name).actionForeground()
+                    if !host.isEmpty { Text(host).actionForeground().opacity(0.82).font(.caption) }
                 }
                 Spacer()
                 if let sample = results[.api]?.first(where:{$0.url.host == host}) {
-                    Text(sample.message).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(sample.message).font(.caption.monospacedDigit()).actionForeground()
                 }
                 if manual == host { Image(systemName:"checkmark").bold().foregroundStyle(color) }
             }.frame(minHeight:38).contentShape(Rectangle())
@@ -120,7 +120,7 @@ struct ServerPanel:View {
                 Text(manual.isEmpty ? "Сначала используем основной сервер. При сбое попробуем другой. После проверки выберем самый быстрый доступный на 10 минут." : "Для публичных данных будет использоваться только выбранный сервер. Для переключения при сбоях выберите «Авто».")
             }.disabled(measuring)
             Section {
-                LabeledContent("Выбран",value:current).font(.subheadline)
+                AccentValue("Выбран",value:current).font(.subheadline)
                 if measuring { ProgressView("Проверяем ответы…") }
                 else {
                     AccentButton(debug ? "Проверить все серверы" : "Проверить скорость") {
@@ -142,7 +142,7 @@ struct ServerPanel:View {
                     Section {
                         if let values = results[pool],!values.isEmpty {
                             ForEach(values,id:\.url) { item in
-                                LabeledContent(item.url.host ?? "",value:item.message).font(.subheadline.monospacedDigit())
+                                AccentValue(item.url.host ?? "",value:item.message).font(.subheadline.monospacedDigit())
                             }
                         } else { Text("Нет замера").foregroundStyle(.secondary) }
                     } header: { Text(pool.rawValue) } footer: {
@@ -150,7 +150,7 @@ struct ServerPanel:View {
                     }
                 }
             }
-        }.oledSurface().navigationTitle("Серверы MangaLib").navigationBarTitleDisplayMode(.inline)
+        }.oledSurface().tint(color).navigationTitle("Серверы MangaLib").navigationBarTitleDisplayMode(.inline)
         .onAppear { update() }
         .onChange(of:"\(api.network.revision).\(api.owner).\(privacy)") { _,_ in
             measuring = false; results.removeAll(); key += 1; update()
@@ -203,8 +203,8 @@ struct OfflineInspector:View {
     var body:some View {
         List {
             Section {
-                LabeledContent("Обложки профиля",value:"\(stats.0) из \(stats.1)")
-                LabeledContent("Кеш на устройстве",value:ByteCountFormatter.string(fromByteCount:Int64(stats.2),countStyle:.file))
+                AccentValue("Обложки профиля",value:"\(stats.0) из \(stats.1)")
+                AccentValue("Кеш на устройстве",value:ByteCountFormatter.string(fromByteCount:Int64(stats.2),countStyle:.file))
                 AccentButton("Дозагрузить обложки") { operation = 1; revision += 1 }
                     .disabled(api.online != true || stats.0 == stats.1 || (wifi && !Shelf.shared.wireless))
                 AccentButton("Обновить сведения") { revision += 1 }

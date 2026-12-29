@@ -71,6 +71,8 @@ struct Contents:View {
     @AppStorage("privateReading") var incognito = false
     @State private var list:[Edition] = []
     @State private var mark:Mark?
+    @State private var checkingMark = true
+    @State private var markError = false
     @State private var local:Spot?
     @State private var reading:ReadingStart?
     @State private var editing = false
@@ -155,7 +157,6 @@ struct Contents:View {
         let ticket = loadID
         let id = api.user
         local = incognito ? nil : Spot.read(key)
-        mark = nil
         problem = nil
         timedOut = false
         loading = api.online != false
@@ -184,12 +185,6 @@ struct Contents:View {
             }
             loading = false
             timedOut = false
-            if id != nil && !incognito && !allEntries.isEmpty && !localOnly {
-                let remote = try? await api.mark(book)
-                guard !Task.isCancelled,ticket == loadID,reading == nil else { return }
-                mark = remote
-                if chosen.isEmpty && !choosingTranslation { selectTranslations([]) }
-            }
         } catch {
             guard !Task.isCancelled,ticket == loadID else { return }
             EventLog.shared.write(.reader,"Не удалось получить оглавление",error:error)
@@ -225,6 +220,22 @@ struct Contents:View {
     func download(_ e:Edition) {
         queue.enqueue(api,book,[e],mark)
     }
+    private func checkBookmark() async {
+        let ticket = loadID
+        checkingMark = true
+        markError = false
+        mark = nil
+        defer { if !Task.isCancelled && ticket == loadID { checkingMark = false } }
+        guard api.online == true,api.user != nil,!incognito else { return }
+        do {
+            let remote = try await api.bookmark(book)
+            guard !Task.isCancelled,ticket == loadID,reading == nil else { return }
+            mark = remote?.mark
+            if chosen.isEmpty && !choosingTranslation && !allEntries.isEmpty { selectTranslations([]) }
+        } catch {
+            if !Task.isCancelled,ticket == loadID { markError = true }
+        }
+    }
     var info:some View {
         Section {
             HStack(alignment:.top,spacing:16) {
@@ -238,6 +249,7 @@ struct Contents:View {
                     }
                     if let countText { Text(countText).font(.footnote.weight(.medium)).foregroundStyle(.tint) }
                     if let details,!details.authors.isEmpty { Text(details.authors).font(.footnote).foregroundStyle(.secondary).lineLimit(2) }
+                    TitleButtons(book:book,url:url,mark:$mark,checking:checkingMark,failed:markError,retry:{version += 1})
                 }
             }
             if let details {
@@ -250,7 +262,7 @@ struct Contents:View {
                     }
                 }
             }
-            if let url { WebLink("Открыть на сайте",destination:url).font(.subheadline) }
+
         }
     }
     var canWatchFirst:Bool { !loading && problem == nil && details?.uploaded == 0 }
@@ -439,6 +451,7 @@ struct Contents:View {
         }
         .tint(Accent.color(accent))
         .task(id:loadID) { await reload() }
+        .task(id:loadID) { await checkBookmark() }
         .task(id:loadID) {
             let ticket = loadID
             guard api.online != false else { return }
@@ -463,7 +476,7 @@ struct Contents:View {
             NavigationStack { OfflineView().toolbar { AccentButton("Готово") { showingQueue = false } } }
         }
         .sheet(isPresented:$editing,onDismiss:{version += 1}) { Editor(book:book) }
-        .fullScreenCover(item:$reading,onDismiss:{local = incognito ? nil : Spot.read(key); if chosen.isEmpty { selectTranslations([]) } }) { start in
+        .fullScreenCover(item:$reading,onDismiss:{local = incognito ? nil : Spot.read(key); if mark == nil && api.user != nil { version += 1 }; if chosen.isEmpty { selectTranslations([]) } }) { start in
             Reader(book:book,list:start.entries,key:key,mark:$mark,start:start,offline:start.localOnly)
         }
     }
@@ -570,7 +583,8 @@ struct Reader:View {
     }
     func persist() {
         writeback?.cancel()
-        guard !incognito, owner == api.owner, let p = checkpoint.position ?? lastRead, let e = edition, p.item == e.id else { return }
+        guard !incognito,owner == api.owner,let p = checkpoint.position ?? lastRead,
+              let e = stream.chapters.first(where:{$0.edition.id == p.item})?.edition ?? edition,p.item == e.id else { return }
         record(p,e)
         if offline { Task { await OfflineSync.shared.drain(api) } }
         else { writer.flush(api,book,$mark) }
@@ -590,7 +604,7 @@ struct Reader:View {
             // Never replace PageCanvas, issue a jump, or replay the black card.
             let backward = e.order < (edition?.order ?? e.order)
             writeback?.cancel()
-            if let p = checkpoint.position ?? lastRead,!incognito { p.write(key) }
+            if let p = lastRead,!incognito { p.write(key) }
             checkpoint.position = nil
             returningToEnd = backward
             lastRead = nil

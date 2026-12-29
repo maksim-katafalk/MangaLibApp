@@ -233,8 +233,8 @@ actor PageBytes {
                 guard boundary?.edition.id == edge.id else { hints[id] = nil; return }
                 hints[id] = nil
                 if backwards { chapters.insert(chunk,at:0) } else { chapters.append(chunk) }
-                if speculative && chunk.file == nil && !privateMode {
-                    warmNext(chunk.visible(filter),id:id,api:api,owner:owner,wifi:wifi)
+                if speculative && !privateMode {
+                    warmNext(chunk.visible(filter),id:id,api:api,owner:owner,wifi:wifi && chunk.file == nil)
                 }
             } catch {
                 guard !Task.isCancelled,generation == stamp else { return }
@@ -251,8 +251,8 @@ actor PageBytes {
             for (index,leaf) in pages.prefix(3).enumerated() {
                 guard !Task.isCancelled,self?.warming == id,owner == api.owner,!Privacy.isOn,
                       !wifi || Shelf.shared.wireless else { return }
-                if index == 0 {
-                    if let image = try? await Artwork.image(leaf.url,width:2000,wifiOnly:wifi),
+                if index < 2 {
+                    if let image = try? await Artwork.image(leaf.url,width:1440,wifiOnly:wifi),
                        !Task.isCancelled,!Privacy.isOn,owner == api.owner {
                         Artwork.opening.setObject(image,forKey:leaf.url as NSURL,cost:Int(image.size.width*image.size.height*4))
                     }

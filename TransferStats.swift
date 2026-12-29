@@ -48,9 +48,8 @@ struct TransferStats:View {
         } catch { notice = "Не удалось открыть статистику. Выберите JSON из MangaLib до 16 МБ." }
     }
     var body:some View {
-        DisclosureGroup {
-            VStack(alignment:.leading,spacing:13) {
-                Text("Сохраните файл и передайте его через AirDrop или «Файлы». На втором устройстве откройте тот же профиль и объедините данные. Файл содержит ID профиля, тайтлов и страниц, даты и время чтения.").font(.footnote).foregroundStyle(.secondary)
+        List {
+            Section {
                 Button {
                     guard api.owner == owner,!Privacy.isOn else { return }
                     document = ReadingFile(ReadingArchive(owner:owner,data:log,origin:origin))
@@ -58,9 +57,13 @@ struct TransferStats:View {
                 } label: { AccentRow("Сохранить в файл",systemImage:"square.and.arrow.up") }.disabled(log.days.isEmpty)
                 Button { importing = true } label: { AccentRow("Объединить из файла",systemImage:"square.and.arrow.down") }
                 if !notice.isEmpty { Text(notice).font(.footnote).foregroundStyle(.secondary) }
-            }.padding(.top,10)
-        } label: { AccentRow("Перенос статистики",systemImage:"arrow.left.arrow.right").foregroundStyle(.tint) }
-        .padding().background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:13))
+            } footer: {
+                Text("Экспорт сохраняет только статистику чтения в JSON. В файле есть ID профиля, тайтлов и страниц, даты и время чтения. Передайте его через AirDrop или «Файлы» и объедините данные в том же профиле. Повторный импорт не удвоит время.")
+            }.buttonStyle(.borderless).disabled(Privacy.isOn || api.owner != owner)
+            Section("Синхронизация") {
+                Text("Google Drive автоматически объединяет статистику между устройствами и синхронизирует историю и настройки. Для этого в настройках включите синхронизацию с Google Drive.").font(.subheadline)
+            }
+        }.oledSurface().navigationTitle("Перенос статистики").navigationBarTitleDisplayMode(.inline)
         .fileExporter(isPresented:$exporting,document:document,contentType:.json,defaultFilename:"MangaLib-Stats") { result in
             if case .failure = result { notice = "Не удалось сохранить файл." }
             document = nil

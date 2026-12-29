@@ -15,6 +15,8 @@ build/ConnectivityChecks
   echo 'import Foundation'
   sed -n '/^typealias Object/,/^}/p' Account.swift
   sed -n '/^struct Book:/,/^}/p' MangaLib.swift
+  sed -n '/^struct Mark:/,/^}/p' MangaLib.swift
+  sed -n '/^struct BookmarkRecord {/,/^}/p' MangaLib.swift
   sed -n '/^struct Visit:/,/^}/p' Progress.swift
   sed -n '/^struct Followed:/,/^}/p' Background.swift
 } > build/SyncTypes.swift
@@ -54,7 +56,7 @@ cat > "$app/Info.plist" <<EOF
 <key>CFBundleName</key><string>MangaLib</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.9.5</string>
+<key>CFBundleShortVersionString</key><string>0.9.6</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
@@ -117,7 +119,7 @@ cat > build/Progress.plist <<EOF
 <key>CFBundleName</key><string>MangaLibProgress</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp.Progress</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleShortVersionString</key><string>0.9.5</string>
+<key>CFBundleShortVersionString</key><string>0.9.6</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 <key>MinimumOSVersion</key><string>18.0</string>
@@ -128,46 +130,29 @@ xcodebuild -quiet -project build/Progress.xcodeproj -target MangaLibProgress -co
   -sdk iphoneos -arch arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
   CONFIGURATION_BUILD_DIR="$PWD/build/products" OBJROOT="$PWD/build/objects" build
 ditto build/products/MangaLibProgress.appex "$widget"
-build/IconTool "$app" build/Icons.xcassets
-xcrun --sdk iphoneos actool build/Icons.xcassets --compile "$app" \
-  --platform iphoneos --minimum-deployment-target 18.0 --target-device iphone --target-device ipad \
-  --app-icon AppIcon --alternate-app-icon Noir --alternate-app-icon Paper \
-  --alternate-app-icon Ember --alternate-app-icon Sun --alternate-app-icon Classic \
-  --standalone-icon-behavior all --output-partial-info-plist build/IconInfo.plist \
-  --output-format human-readable-text --warnings --notices
+build/IconTool "$app"
 python3 - "$app" <<'PYICON'
 from pathlib import Path
-import plistlib,sys
+import plistlib,sys,struct
 app = Path(sys.argv[1])
-catalog = plistlib.loads(Path("build/IconInfo.plist").read_bytes())
-assert (app/"Assets.car").stat().st_size > 0
-# Current actool emits CFBundleIconName without standalone alternate
-# filenames. Keep the system catalog and supply the matching PNG fallbacks.
-import copy
-phone = copy.deepcopy(catalog["CFBundleIcons"])
-for platform in ("CFBundleIcons","CFBundleIcons~ipad"):
-    group = catalog.setdefault(platform,copy.deepcopy(phone))
-    assert group["CFBundlePrimaryIcon"]["CFBundleIconName"] == "AppIcon", group
-    alts = group.setdefault("CFBundleAlternateIcons",copy.deepcopy(phone["CFBundleAlternateIcons"]))
-    sizes = ["60"] if platform=="CFBundleIcons" else ["60","76","83.5"]
-    for key in ["Noir","Paper","Ember","Sun","Classic"]:
-        assert phone["CFBundleAlternateIcons"][key]["CFBundleIconName"] == key
-        entry = alts.setdefault(key,{"CFBundleIconName":key})
-        assert entry.setdefault("CFBundleIconName",key) == key
-        if not entry.get("CFBundleIconFiles"):
-            entry["CFBundleIconFiles"] = [key+size for size in sizes]
-        for base in entry["CFBundleIconFiles"]:
-            assert any(app.glob(base+"*.png")),entry
-        for suffix in ("60@2x","60@3x","76","76@2x","83.5@2x"):
-            assert (app/(key+suffix+".png")).stat().st_size>0
-    print("System icons verified",platform,alts["Noir"])
 info = plistlib.loads((app/"Info.plist").read_bytes())
-info.update(catalog)
-(app/"Info.plist").write_bytes(plistlib.dumps(info))
+for platform in ("CFBundleIcons","CFBundleIcons~ipad"):
+    group = info[platform]
+    entries = group["CFBundleAlternateIcons"]
+    assert set(entries) == {"MonoDark","Paper","Ember","Sun","Classic"}
+    sizes = ["60"] if platform=="CFBundleIcons" else ["60","76","83.5"]
+    for key,entry in {**entries,"Icon":group["CFBundlePrimaryIcon"]}.items():
+        assert entry["CFBundleIconFiles"] == [key + size for size in sizes]
+        for suffix,pixels in (("60",60),("60@2x",120),("60@3x",180),("76",76),("76@2x",152),("83.5@2x",167)):
+            data = (app/(key+suffix+".png")).read_bytes()
+            assert struct.unpack_from(">II",data,16)==(pixels,pixels)
+    print("System icons verified",platform)
 PYICON
 for key in Icon Noir Paper Ember Sun Classic; do
   cp "$app/Preview-$key.png" "$widget/Preview-$key.png"
-  cmp "$widget/Preview-$key.png" "$app/${key}60@3x.png"
+  base="$key"
+  if [ "$key" = Noir ]; then base=MonoDark; fi
+  cmp "$widget/Preview-$key.png" "$app/${base}60@3x.png"
 done
 test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$widget/Info.plist")" = com.apple.widgetkit-extension
 test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$(plutil -extract CFBundleVersion raw "$widget/Info.plist")"

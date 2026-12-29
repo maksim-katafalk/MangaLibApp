@@ -205,7 +205,7 @@ private struct InterfaceSettings:View {
     @AppStorage("searchList") var rows = false
     @AppStorage("searchColumns") var columns = 3
     @AppStorage("chapterStyle") var chapterStyle = 0
-    @AppStorage("theme") var theme = 2
+    @AppStorage("theme") var theme = 0
     @AppStorage("reader.chapterArrows") private var arrows = false
     var interface:some View {
         Section("Интерфейс") {
@@ -320,11 +320,23 @@ struct SettingsView:View {
         Form {
             Section {
                 Toggle("Новые главы",isOn:permission($chapters)).disabled(incognito)
+            } footer: {
+                Text("Получайте уведомления о новых главах у тайтлов, которые вы отслеживаете.")
+            }
+            Section {
                 Toggle("Завершение всей загрузки",isOn:permission($files)).disabled(incognito)
+            } footer: {
+                Text("Если выбрано несколько глав, придёт одно уведомление, когда завершится загрузка всей группы.")
+            }
+            Section {
                 Toggle("Dynamic Island и Live Activities",isOn:Binding(get:{!hideIsland},set:{ hideIsland = !$0 })).disabled(incognito)
+            } footer: {
+                Text("Показывает название тайтла и ход загрузки на экране блокировки и в Dynamic Island.")
+            }
+            Section {
                 NavigationLink { Watchlist() } label: { AccentRow("Отслеживаемые",systemImage:"bell") }
-            } header: { Text("Уведомления") } footer: {
-                Text("Колокольчик в карточке тайтла включает отслеживание новых глав. О загрузках приходит одно уведомление на всю группу. Live Activities показывают название и прогресс на экране блокировки и в Dynamic Island.")
+            } footer: {
+                Text("Чтобы добавить тайтл в этот список, нажмите на колокольчик в его карточке.")
             }
         }.toggleStyle(AccentSwitchStyle()).tint(chosen).oledSurface().navigationTitle("Уведомления")
     }

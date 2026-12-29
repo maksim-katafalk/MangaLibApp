@@ -358,6 +358,17 @@ enum ReaderEdges {
             }
             precondition(changes < 110)
         }
+        for current in 0..<76 {
+            let buffer = PageWindow.paged(first:current,last:current,count:76,moving:false,keeping:nil)
+            precondition(buffer.count <= 5 && buffer.contains(current))
+            for neighbor in [current-1,current+1] where (0..<76).contains(neighbor) {
+                for (left,right) in [(current,neighbor),(neighbor,current),(neighbor,neighbor),(current,current)] {
+                    let during = PageWindow.paged(first:left,last:right,count:76,moving:true,keeping:buffer)
+                    precondition(during == buffer)
+                }
+            }
+        }
+        print("No cell churn during a horizontal swipe, cancellation or reversal")
         precondition(PageWindow.range(first:0,last:0,count:1,keeping:nil) == 0...0)
         precondition(PageWindow.width(screen,scale:3,ratio:30,vertical:false) == 86)
         precondition(PageWindow.width(screen,scale:3,ratio:30,vertical:true) == 1179)
@@ -616,6 +627,16 @@ struct ReadingLane {
 // Keep a spare page on both sides. Partial drags that expose and hide the
 // same neighbour should not continuously create and discard page resources.
 enum PageWindow {
+    // At rest keep two full pages in either direction. A normal swipe and a
+    // reversal can finish without detaching views or starting any new decodes.
+    static func paged(first:Int,last:Int,count:Int,moving:Bool,keeping previous:ClosedRange<Int>?) -> ClosedRange<Int> {
+        if moving,let previous,previous.upperBound < count,previous.contains(first),previous.contains(last) {
+            return previous
+        }
+        let lo = min(first,last),hi = max(first,last)
+        return max(0,lo-2)...min(count-1,hi+2)
+    }
+
     static func range(first:Int,last:Int,count:Int,keeping previous:ClosedRange<Int>?) -> ClosedRange<Int> {
         let low = min(first,last),high = max(first,last)
         if let previous,previous.upperBound < count,

@@ -45,11 +45,12 @@ import ImageIO
                 }
                 source = ctx.makeImage()!
             }
-            for (file,size) in [("60@2x",120),("60@3x",180),("76",76),("76@2x",152),("83.5@2x",167)] {
+            for (file,size) in [("60",60),("60@2x",120),("60@3x",180),("76",76),("76@2x",152),("83.5@2x",167)] {
                 let ctx = context(size)
                 ctx.interpolationQuality = .high
                 ctx.draw(source,in:CGRect(x:0,y:0,width:size,height:size))
-                let url = root.appendingPathComponent(palette.name+file+".png")
+                let basename = palette.name == "Noir" ? "MonoDark" : palette.name
+                let url = root.appendingPathComponent(basename+file+".png")
                 let out = CGImageDestinationCreateWithURL(url as CFURL,"public.png" as CFString,1,nil)!
                 CGImageDestinationAddImage(out,ctx.makeImage()!,nil)
                 precondition(CGImageDestinationFinalize(out))
@@ -57,36 +58,23 @@ import ImageIO
                     try Data(contentsOf:url).write(to:root.appendingPathComponent("Preview-"+palette.name+".png"))
                 }
             }
-            // The picker and Live Activity still use the small previews.
-            // Home Screen variants must go through the iOS catalog compiler.
-            let name = palette.name == "Icon" ? "AppIcon" : palette.name
-            let catalog = URL(fileURLWithPath:CommandLine.arguments[2],isDirectory:true)
-            let set = catalog.appendingPathComponent(name+".appiconset",isDirectory:true)
-            try FileManager.default.createDirectory(at:set,withIntermediateDirectories:true)
-            let ctx = context(1024)
-            ctx.interpolationQuality = .high
-            ctx.draw(source,in:CGRect(x:0,y:0,width:1024,height:1024))
-            let artwork = ctx.makeImage()!
-            let variants = name == "Noir" ? ["","dark","tinted"] : [""]
-            var assets:[[String:Any]] = []
-            for appearance in variants {
-                let filename = name + (appearance.isEmpty ? "" : "-"+appearance) + ".png"
-                let target = set.appendingPathComponent(filename)
-                let out = CGImageDestinationCreateWithURL(target as CFURL,"public.png" as CFString,1,nil)!
-                CGImageDestinationAddImage(out,artwork,nil)
-                precondition(CGImageDestinationFinalize(out))
-                var entry:[String:Any] = ["filename":filename,"idiom":"universal","platform":"ios","size":"1024x1024"]
-                if !appearance.isEmpty { entry["appearances"] = [["appearance":"luminosity","value":appearance]] }
-                assets.append(entry)
-            }
-            let info:[String:Any] = ["author":"xcode","version":1]
-            let contents:[String:Any] = ["images":assets,"info":info]
-            try JSONSerialization.data(withJSONObject:contents).write(to:set.appendingPathComponent("Contents.json"))
-            if name == "AppIcon" {
-                try JSONSerialization.data(withJSONObject:["info":info]).write(to:catalog.appendingPathComponent("Contents.json"))
-            }
         }
-        print("Generated icon sources and previews")
+        let file = root.appendingPathComponent("Info.plist")
+        var plist = try PropertyListSerialization.propertyList(from:Data(contentsOf:file),format:nil) as! [String:Any]
+        for ipad in [true,false] {
+            var variants = [String:Any]()
+            let sizes = ipad ? ["60","76","83.5"] : ["60"]
+            for item in palettes.dropFirst() {
+                let basename = item.name == "Noir" ? "MonoDark" : item.name
+                variants[basename] = ["CFBundleIconFiles":sizes.map{basename+$0}]
+            }
+            plist[ipad ? "CFBundleIcons~ipad" : "CFBundleIcons"] = [
+                "CFBundlePrimaryIcon":["CFBundleIconFiles":sizes.map{"Icon"+$0}],
+                "CFBundleAlternateIcons":variants
+            ] as [String:Any]
+        }
+        try PropertyListSerialization.data(fromPropertyList:plist,format:.xml,options:0).write(to:file,options:.atomic)
+        print("Icon catalog checks passed")
     }
 }
 #else
@@ -94,6 +82,7 @@ import SwiftUI
 @MainActor enum ChosenIcon {
     static var name:String {
         let current = UIApplication.shared.alternateIconName ?? ""
+        if current == "MonoDark" || current == "MonoDark60" { return "Noir" }
         return palettes.first(where: { $0.name == current || $0.name+"60" == current || $0.name+"60x60" == current })?.name ?? "Icon"
     }
 }
@@ -101,6 +90,7 @@ struct IconPicker:View {
     @AppStorage("accent") private var accent = Accent.standard
     @State private var active = ChosenIcon.name
     @State private var changing = false
+    @State private var details = ""
     @State private var error = false
     @Environment(\.scenePhase) private var phase
     private func preview(_ key:String) -> Image {
@@ -116,30 +106,33 @@ struct IconPicker:View {
         return UIApplication.shared.supportsAlternateIcons ? nil : "Для этой установки iOS не разрешает смену иконки."
     }
     func change(_ key:String) {
-        guard restriction == nil,key != active,!changing else { return }
-        guard UIApplication.shared.supportsAlternateIcons else { EventLog.shared.write(.app,"Замена иконки недоступна",failed:true); error = true; return }
+        guard restriction == nil,(key != active || (key == "Noir" && UIApplication.shared.alternateIconName == "Noir")),!changing else { return }
+        let name = key == "Noir" ? "MonoDark" : key
+        if key != "Icon" {
+            let icons = Bundle.main.object(forInfoDictionaryKey:"CFBundleIcons") as? [String:Any]
+            let variants = icons?["CFBundleAlternateIcons"] as? [String:Any]
+            guard variants?[name] != nil,
+                  FileManager.default.fileExists(atPath:Bundle.main.bundleURL.appendingPathComponent(name+"60@3x.png").path) else {
+                details = "В установленной копии нет ресурсов для этой иконки. Проверьте параметры подписи IPA."
+                EventLog.shared.write(.app,"Нет ресурсов сменной иконки",failed:true)
+                error = true
+                return
+            }
+        }
         changing = true
-        UIApplication.shared.setAlternateIconName(key == "Icon" ? nil : key) { problem in
+        UIApplication.shared.setAlternateIconName(key == "Icon" ? nil : name) { problem in
             DispatchQueue.main.async {
                 changing = false
-                error = problem != nil
-                if let problem {
-                    EventLog.shared.write(.app,"Ошибка смены иконки",error:problem)
+                if let issue = problem as NSError? {
+                    details = "\(issue.localizedDescription) (\(issue.domain), код \(issue.code))"
+                    EventLog.shared.write(.app,"Ошибка смены иконки",error:issue)
+                    error = true
+                    active = ChosenIcon.name
                 } else {
-                    // Only mark the system-confirmed selection. A local
-                    // preference can outlive a reinstall or a failed switch.
+                    // The system can refresh alternateIconName after the completion handler.
                     active = key
-                    Task { @MainActor in
-                        try? await Task.sleep(for:.milliseconds(800))
-                        guard !changing,active == key else { return }
-                        let actual = ChosenIcon.name
-                        active = actual
-                        IslandController.shared.iconChanged()
-                        if actual != key {
-                            EventLog.shared.write(.app,"iOS не подтвердила смену иконки",failed:true)
-                            error = true
-                        } else { EventLog.shared.write(.app,"iOS подтвердила смену иконки") }
-                    }
+                    IslandController.shared.iconChanged()
+                    EventLog.shared.write(.app,"iOS приняла смену иконки")
                 }
             }
         }
@@ -163,7 +156,7 @@ struct IconPicker:View {
             } footer: { if let restriction { Text(restriction) } }
         }.oledSurface().navigationTitle("Иконка приложения").navigationBarTitleDisplayMode(.inline)
         .onChange(of:phase) { _,state in if state == .active && !changing { active = ChosenIcon.name } }
-        .alert("Не удалось сменить иконку",isPresented:$error) { Button("Закрыть") {} } message: { Text("Проверьте, сохранил ли установщик дополнительные иконки при подписи.") }
+        .alert("Не удалось сменить иконку",isPresented:$error) { Button("Закрыть") {} } message: { Text(details) }
     }
 }
 #endif

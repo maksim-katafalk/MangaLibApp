@@ -55,7 +55,7 @@ struct Visit:Equatable,Codable, Identifiable {
     private var revision = 0
 
     func offer(_ api:Service,_ book:Book,_ mark:Binding<Mark?>,_ e:Edition,_ spot:Spot,_ count:Int, manual:Bool = false) {
-        guard let owner = api.user, !Privacy.isOn, manual || Privacy.autoSync, mark.wrappedValue != nil, !blocked else { return }
+        guard let owner = api.user, !Privacy.isOn, manual || Privacy.autoSync, (mark.wrappedValue?.status ?? 0) > 0, !blocked else { return }
         pending = Change(owner:owner,chapter:Chapter(title:e.title,order:e.order,count:count),spot:spot,manual:manual)
         delay?.cancel()
         revision += 1
@@ -128,7 +128,7 @@ struct DeferredPosition:Codable {
         }
     }
     func record(_ owner:Int,_ book:Book,_ edition:Edition,_ p:Spot,_ baseline:Mark?,_ count:Int) {
-        guard owner > 0, Privacy.autoSync, let baseline else { return }
+        guard owner > 0, Privacy.autoSync, let baseline,baseline.status > 0 else { return }
         forget(owner,book.id)
         guard p.item != baseline.item || p.page != baseline.page else { return }
         entries.append(DeferredPosition(owner:owner,book:book,edition:edition,pages:count,spot:p,baseline:baseline,revision:UUID()))

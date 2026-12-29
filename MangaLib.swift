@@ -30,32 +30,121 @@ struct Mark: Equatable,Codable {
     let page: Int
     let updated: String?
 }
+struct BookmarkRecord {
+    let id:Int?
+    let mark:Mark
+    // A rating or reading history can exist without a library folder.
+    static func parse(_ reply:Object,owner:Int) throws -> BookmarkRecord? {
+        if reply["data"] is NSNull { return nil }
+        guard let row = reply["data"] as? Object,
+              number(row["user_id"]).map({$0 == owner}) ?? true,
+              let status = number(row["status"]) else {
+            throw Problem("Не удалось проверить закладку. Обновите карточку.")
+        }
+        guard status > 0 else { return nil }
+        let mark = Mark(item:number(row["item_id"]) ?? 0,status:status,
+                        page:number(row["progress"]) ?? 0,updated:row["updated_at"] as? String)
+        return BookmarkRecord(id:number(row["id"]),mark:mark)
+    }
+    static func addition(slug:String,folder:Int) -> Object {
+        ["media_type":"manga","media_slug":slug,"bookmark":["status":folder],"meta":Object()]
+    }
+}
 struct Chapter {
     let title: String
     let order: Int
     let count: Int
 }
 @MainActor extension Service {
+    func bookmark(_ book:Book) async throws -> BookmarkRecord? {
+        guard let uid = user,!Privacy.isOn else { throw Problem("Проверьте аккаунт и приватный режим.") }
+        let reply = try await request("/manga/\(book.id)/bookmark")
+        guard user == uid,!Privacy.isOn else { throw CancellationError() }
+        let record = try BookmarkRecord.parse(reply,owner:uid)
+        Shelf.shared.remember(record?.mark,book,uid)
+        return record
+    }
     func mark(_ book: Book) async throws -> Mark {
-        let response = try await request("/manga/\(book.id)/bookmark")
-        guard let data = response["data"] as? Object, let status = number(data["status"]) else {
-            throw Problem("У тайтла ещё нет закладки MangaLib.")
+        guard let value = try await bookmark(book) else { throw Problem("У тайтла ещё нет закладки MangaLib.") }
+        return value.mark
+    }
+    private func reserveBookmark(_ book:Book) throws {
+        guard bookmarkWrites.insert(book.id).inserted else {
+            throw Problem("Закладка ещё обновляется. Повторите через несколько секунд.")
         }
-        let item = number(data["item_id"]) ?? 0
-        let page = number(data["progress"]) ?? 0
-        let mark = Mark(item:item,status:status,page:page,updated:data["updated_at"] as? String)
-        if let user, !Privacy.isOn { Shelf.shared.remember(mark,book,user) }
-        return mark
+    }
+    private func unpin(_ slug:String,owner:Int) {
+        let defaults = UserDefaults.standard
+        let key = "library.pins.\(owner)"
+        let pins = defaults.stringArray(forKey:key) ?? []
+        guard pins.contains(slug) else { return }
+        defaults.set(pins.filter{$0 != slug},forKey:key)
+        if let data = defaults.data(forKey:key+".books"),let old = try? JSONDecoder().decode([Book].self,from:data),
+           let bytes = try? JSONEncoder().encode(old.filter{$0.id != slug}) { defaults.set(bytes,forKey:key+".books") }
+    }
+    func changeGuest(_ book:Book,adding:Bool) throws {
+        guard !hasLogin,user == nil,!Privacy.isOn else { throw Problem("Профиль изменился.") }
+        var values = guestBooks.filter{$0.id != book.id}
+        if adding { values.insert(book,at:0) }
+        UserDefaults.standard.set(try JSONEncoder().encode(values),forKey:"guest.books")
+        if !adding { unpin(book.id,owner:0) }
+        guestBooks = values
+        libraryRevision += 1
+    }
+    private func recordChange(_ book:Book,_ result:Mark?,uid:Int) {
+        var list = CachedLibrary.read(uid).filter{$0.id != book.id}
+        books.removeAll{$0.id == book.id}
+        if let result {
+            var copy = book
+            copy.page = result.page
+            list.insert(copy,at:0)
+            if folder == 0 || folder == result.status { books.insert(copy,at:0) }
+        } else {
+            unpin(book.id,owner:uid)
+            OfflineSync.shared.forget(uid,book.id)
+            Shelf.shared.remember(nil,book,uid)
+        }
+        CachedLibrary.store(list,owner:uid,partial:false)
+        libraryRevision += 1
+    }
+    func addToLibrary(_ book:Book,folder:Int,uid:Int) async throws -> Mark {
+        guard user == uid,folder > 0,folders[folder] != nil,online == true,!Privacy.isOn else {
+            throw Problem("Проверьте папку, профиль и подключение.")
+        }
+        try reserveBookmark(book)
+        defer { bookmarkWrites.remove(book.id) }
+        guard try await bookmark(book) == nil else { throw Problem("Закладка уже существует. Обновите карточку.") }
+        _ = try await request("/bookmarks",body:BookmarkRecord.addition(slug:book.id,folder:folder))
+        let result = try await mark(book)
+        guard user == uid,result.status == folder else { throw Problem("Сервер не подтвердил добавление.") }
+        recordChange(book,result,uid:uid)
+        return result
+    }
+    func removeFromLibrary(_ book:Book,uid:Int) async throws {
+        guard uid == owner,!Privacy.isOn else { throw Problem("Профиль изменился.") }
+        if uid == 0 { try changeGuest(book,adding:false); return }
+        guard user == uid,online == true else { throw Problem("Подключитесь к MangaLib для удаления закладки.") }
+        try reserveBookmark(book)
+        defer { bookmarkWrites.remove(book.id) }
+        if let existing = try await bookmark(book) {
+            guard let id = existing.id,id > 0 else { throw Problem("Сайт не вернул номер закладки. Удаление отменено.") }
+            _ = try await request("/bookmarks/\(id)",body:["media_type":"manga"],deletingBookmark:id)
+            guard try await bookmark(book) == nil else { throw Problem("Сайт не подтвердил удаление закладки. Обновите библиотеку.") }
+        }
+        guard user == uid else { throw CancellationError() }
+        recordChange(book,nil,uid:uid)
+        if more { try? await load(folder) }
     }
     func create(_ book:Book, edition:Edition, page:Int, folder:Int) async throws -> Mark {
         guard let owner = user, folder > 0, folders[folder] != nil, page > 0, !Privacy.isOn else { throw Problem("Проверьте папку и аккаунт.") }
-        let existing = try await request("/manga/\(book.id)/bookmark")
-        guard existing["data"] is NSNull, owner == user else { throw Problem("Закладка уже существует или изменилась. Обновите карточку.") }
+        try reserveBookmark(book)
+        defer { bookmarkWrites.remove(book.id) }
+        guard try await bookmark(book) == nil, owner == user else { throw Problem("Закладка уже существует или изменилась. Обновите карточку.") }
         let body:Object = ["media_type":"manga","media_slug":book.id,"bookmark":["item_id":edition.id,"status":folder,"progress":String(page)] as Object,"meta":["item_number":edition.order]]
         _ = try await request("/bookmarks",body:body)
         let result = try await mark(book)
         guard result.page == page, result.item == edition.id, result.status == folder else { throw Problem("Проверьте новую закладку на сайте.") }
-        try? await load(self.folder)
+        recordChange(book,result,uid:owner)
         return result
     }
     func details(_ book: Book, item: Int) async throws -> Chapter {
@@ -76,6 +165,9 @@ struct Chapter {
         throw Problem("Перевод не найден в оглавлении. Проверьте закладку на сайте.")
     }
     func update(_ book: Book, from old: Mark, chapter: Chapter, to page: Int, item: Int? = nil, valid: () -> Bool = { true }) async throws -> Mark {
+        guard old.status > 0 else { throw Problem("Сначала добавьте тайтл в библиотеку.") }
+        try reserveBookmark(book)
+        defer { bookmarkWrites.remove(book.id) }
         let target = item ?? old.item
         guard !Privacy.isOn, let user, (1...chapter.count).contains(page), page != old.page || target != old.item else { throw Problem("Проверьте страницу.") }
         let profile = try await request("/auth/me")

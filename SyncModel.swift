@@ -46,7 +46,7 @@ struct CloudSnapshot:Codable,Equatable {
     #if !SYNC_TESTS
     @MainActor static func capture(_ uid:Int,origin:String,reset:UUID?) -> Self {
         let d = UserDefaults.standard
-        var values = ["accent":3,"theme":2,"searchColumns":3,"chapterStyle":0,"reader.mode":0,"library.sort":0,"library.filter":0]
+        var values = ["accent":3,"theme":0,"searchColumns":3,"chapterStyle":0,"reader.mode":0,"library.sort":0,"library.filter":0]
         for k in limits.keys where d.object(forKey:k) != nil { values[k] = d.integer(forKey:k) }
         for k in switches { values[k] = d.bool(forKey:k) ? 1 : 0 }
         let history = Visit.list(uid)
@@ -170,7 +170,19 @@ extension Notification.Name {
         restored.reset = UUID()
         let rollback = try result.combined(with:restored,base:result,origin:device)
         precondition(rollback == restored)
-        print("Sync checks passed")
+        let empty = try BookmarkRecord.parse(["data":NSNull()],owner:7)
+        let historyOnly = try BookmarkRecord.parse(["data":["id":102,"status":0,"progress":6]],owner:7)
+        precondition(empty == nil && historyOnly == nil)
+        let entry = try BookmarkRecord.parse(["data":["id":102,"status":2,"item_id":902,"user_id":7]],owner:7)
+        precondition(entry?.id == 102 && entry?.mark.item == 902 && entry?.mark.status == 2)
+        do {
+            _ = try BookmarkRecord.parse(["data":["id":102,"status":2,"user_id":8]],owner:7)
+            preconditionFailure("Accepted another account")
+        } catch is Problem {}
+        let payload = BookmarkRecord.addition(slug:"test",folder:3)
+        let addition = payload["bookmark"] as? Object
+        precondition(addition?.count == 1 && addition?["status"] as? Int == 3)
+        print("Sync and bookmark checks passed")
     }
 }
 #endif

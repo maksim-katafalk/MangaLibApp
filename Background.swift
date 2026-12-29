@@ -315,7 +315,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
     func entry(_ owner:Int,_ edition:Edition) -> SavedChapter? {
         items.first { $0.owner == owner && $0.edition.id == edition.id }
     }
-    func remember(_ mark:Mark,_ book:Book,_ owner:Int) {
+    func remember(_ mark:Mark?,_ book:Book,_ owner:Int) {
         var changed = false
         for i in items.indices where items[i].owner == owner && items[i].book.id == book.id && items[i].baseline != mark {
             items[i].baseline = mark

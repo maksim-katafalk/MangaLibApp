@@ -66,7 +66,7 @@ struct SyncPanel:View {
                 HStack {
                     AccentRow(label.isEmpty ? "Выбрать папку" : label,systemImage:"folder")
                     Spacer()
-                    Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                    Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).actionForeground()
                 }.contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -112,7 +112,7 @@ struct SyncPanel:View {
                     Text("Для этой сборки нужно один раз настроить вход. После сохранения достаточно нажать «Войти через Google».")
                 }
                 Section {
-                    LabeledContent("Bundle ID") { Text(bundle).font(.footnote).textSelection(.enabled) }
+                    AccentValue("Bundle ID",value:bundle).font(.footnote).textSelection(.enabled)
                     AccentButton("Скопировать Bundle ID") { UIPasteboard.general.string = bundle }
                     Link("Создать клиент Google",destination:URL(string:"https://console.cloud.google.com/auth/overview/personal")!)
                     Link("Включить Google Drive API",destination:URL(string:"https://console.cloud.google.com/apis/library/drive.googleapis.com")!)
@@ -200,13 +200,13 @@ struct SyncPanel:View {
             Section {
                 Toggle("Автосинхронизация прогресса",isOn:Binding(get:{!manualOnly},set:{manualOnly = !$0}))
             } header: { Text("MangaLib") } footer: {
-                Text("После паузы в чтении отправляет позицию в закладки на сайте. Для новой закладки выберите папку в читалке. Работает независимо от Google Drive.")
+                Text("После паузы обновляет позицию на сайте только для тайтлов с закладкой. Чтобы добавить тайтл, нажмите на значок закладки в карточке и выберите папку. Google Drive работает отдельно.")
             }.disabled(privacy)
             if enabled && !privacy {
                 if !folder && connected {
                     Section {
-                        LabeledContent("Статистика чтения",value:"Раз в 24 часа")
-                        if statsLast > 0 { LabeledContent("Последний обмен",value:Date(timeIntervalSince1970:statsLast).formatted(date:.abbreviated,time:.shortened)) }
+                        AccentValue("Статистика чтения",value:"Раз в 24 часа")
+                        if statsLast > 0 { AccentValue("Последний обмен",value:Date(timeIntervalSince1970:statsLast).formatted(date:.abbreviated,time:.shortened)) }
                     } header: { Text("Google Drive") } footer: {
                         Text("История и настройки обновляются чаще. Если iOS отложит фоновый обмен статистикой, он пройдёт при следующем открытии. Кнопка ниже отправляет всё сразу.")
                     }
@@ -226,7 +226,7 @@ struct SyncPanel:View {
                     Section {
                         if connected {
                             AccentButton("Синхронизировать сейчас") { store.run(api,automatic:false) }.disabled(store.busy)
-                            if last > 0 { LabeledContent("Последний обмен",value:Date(timeIntervalSince1970:last).formatted(date:.abbreviated,time:.shortened)) }
+                            if last > 0 { AccentValue("Последний обмен",value:Date(timeIntervalSince1970:last).formatted(date:.abbreviated,time:.shortened)) }
                         }
                         if store.displayedOwner == owner && !store.status.isEmpty {
                             HStack {
@@ -237,7 +237,7 @@ struct SyncPanel:View {
                     }
                 }
             }
-        }.oledSurface().navigationTitle("Синхронизация").navigationBarTitleDisplayMode(.inline)
+        }.oledSurface().tint(Accent.color(accent)).navigationTitle("Синхронизация").navigationBarTitleDisplayMode(.inline)
         .toggleStyle(AccentSwitchStyle())
         .onChange(of:folder) { _,_ in store.resetTarget(owner); LifeCycle.planStats(); store.run(api) }
         .onChange(of:enabled) { _,on in LifeCycle.planStats(); if on { store.run(api) } else { store.stop() } }

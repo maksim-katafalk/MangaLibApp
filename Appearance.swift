@@ -422,3 +422,14 @@ struct KeyboardStyle:ViewModifier {
             }
     }
 }
+
+struct AccentValue:View {
+    let title:String
+    let value:String
+    init(_ title:String,value:String) { self.title = title; self.value = value }
+    var body:some View {
+        LabeledContent {
+            Text(value).multilineTextAlignment(.trailing).actionForeground()
+        } label: { Text(title).actionForeground() }
+    }
+}

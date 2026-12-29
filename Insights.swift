@@ -164,6 +164,16 @@ struct InsightsView:View {
             .chartYAxis { AxisMarks(values:.automatic(desiredCount:3)) }
         }.frame(height:86).padding(13).background(surface,in:RoundedRectangle(cornerRadius:13))
     }
+    private func statsRow(_ name:String,_ symbol:String) -> some View {
+        HStack(spacing:12) {
+            Image(systemName:symbol).frame(width:24)
+            Text(name)
+            Spacer(minLength:6)
+            Image(systemName:"chevron.right").font(.footnote.weight(.semibold))
+        }.font(.body).actionForeground().padding(.horizontal,16).padding(.vertical,8)
+            .frame(minHeight:54).background(surface,in:RoundedRectangle(cornerRadius:13))
+            .contentShape(Rectangle())
+    }
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:9) {
@@ -191,11 +201,19 @@ struct InsightsView:View {
                     Text("Учитываются открытые главы и страницы с версии 0.4.0. Повторные просмотры за год не дублируются. Время чтения приостанавливается через две минуты без действий.")
                         .font(.footnote).foregroundStyle(.secondary).padding(.vertical,6)
                 }
-                if !privacy { TransferStats(owner:api.owner,log:$log).id(api.owner) }
+                if !privacy {
+                    NavigationLink { TransferStats(owner:api.owner,log:$log).id(api.owner) } label: {
+                        statsRow("Перенос статистики","arrow.left.arrow.right")
+                    }.buttonStyle(.plain)
+                    Text("Перенос через файл пригодится для разовой копии или переноса без Google Drive. Если синхронизация уже включена, вручную переносить данные не нужно.")
+                        .font(.footnote).foregroundStyle(.secondary).padding(.horizontal,4).padding(.bottom,5)
+                }
                 if let uid = api.user {
                     NavigationLink { StatisticsView(uid:uid) } label: {
-                        HStack { AccentRow("Статистика MangaLib",systemImage:"chart.bar"); Spacer(); Image(systemName:"chevron.right") }.padding().background(surface,in:RoundedRectangle(cornerRadius:13))
-                    }
+                        statsRow("Статистика MangaLib","chart.bar")
+                    }.buttonStyle(.plain)
+                    Text("Здесь показана статистика с сайта MangaLib. Она может отличаться от подсчётов приложения.")
+                        .font(.footnote).foregroundStyle(.secondary).padding(.horizontal,4)
                 }
                 if !privacy && !log.days.isEmpty {
                     Button("Очистить локальную статистику",role:.destructive) { confirm = true }.font(.footnote).padding(.vertical,14)

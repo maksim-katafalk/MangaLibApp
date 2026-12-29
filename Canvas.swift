@@ -134,7 +134,7 @@ private final class LeafView:UIImageView {
         wait?.cancel()
         wait = nil
         spinner?.stopAnimating()
-        image = value
+        UIView.performWithoutAnimation { image = value }
         onLoad?()
     }
     private func failed(_ message:String) {
@@ -265,6 +265,8 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     private var active:[ReadingLane.Key:LeafView] = [:]
     private var reusable = [LeafView]()
     private var pendingSpot:Spot?
+    private var pendingEnd:Edition?
+    private var needsCardLayout = true
     private var cards:[ReadingLane.Key:ChapterCard] = [:]
     private var last:Spot?
     private var lastReady:Bool?
@@ -282,14 +284,19 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     private var gaps = ScrollGaps()
     private var waitingForPixels = false
     private func startSampling() {
-        guard model.measure,!Privacy.isOn,displayLink == nil,window != nil else { return }
+        guard displayLink == nil,let screen = window?.windowScene?.screen else { return }
+        let hz = Float(screen.maximumFramesPerSecond)
+        guard (model.measure && !Privacy.isOn) || hz > 60 else { return }
         gaps = ScrollGaps()
         let link = CADisplayLink(target:self,selector:#selector(sample(_:)))
+        if hz > 60 {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum:60,maximum:hz,preferred:hz)
+        }
         displayLink = link
         link.add(to:.main,forMode:.common)
     }
     @objc private func sample(_ link:CADisplayLink) {
-        gaps.record(link.timestamp,waiting:waitingForPixels)
+        if model.measure { gaps.record(link.timestamp,waiting:waitingForPixels) }
     }
     private func stopSampling() {
         guard let link = displayLink else { return }
@@ -320,7 +327,9 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         alwaysBounceHorizontal = !vertical
         semanticContentAttribute = .forceLeftToRight
         if !vertical {
-            decelerationRate = .fast
+            // Native paging already snaps at release. A second fast deceleration
+            // profile makes a short turn end abruptly on high-refresh screens.
+            decelerationRate = .normal
             let down = UISwipeGestureRecognizer(target:self,action:#selector(backSwipe))
             down.direction = .down
             addGestureRecognizer(down)
@@ -341,7 +350,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         // OCR removals and RTL insertions must wait until UIKit releases the drag.
         let appendOnly = input.mode != 2 && model.gap == input.gap && model.before == input.before &&
             fresh.count > old.count && fresh.starts(with:old) && model.after == input.chapters[old.count].edition
-        if resize && !jump && moving && !settled && !appendOnly {
+        if resize && !jump && moving && !settled && !(vertical && appendOnly) {
             deferred = input
             return
         }
@@ -350,8 +359,8 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         model = input
         if backgroundColor != input.background { backgroundColor = input.background }
         if resize { dirty = true }
-        if jump { jumpTo = input.start; last = nil; pendingSpot = nil; animatingTap = false; stopSampling() }
-        if !input.measure && displayLink != nil { stopSampling() }
+        if jump { jumpTo = input.start; last = nil; pendingSpot = nil; pendingEnd = nil; lastEnd = nil; animatingTap = false; stopSampling() }
+        if updateCards { needsCardLayout = true }
         if retry {
             requested.removeAll()
             for page in active.values where page.image == nil && page.source?.isFileURL == false {
@@ -359,7 +368,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
             }
         }
         if resize || jump || retry || updateCards {
-            rendered = nil
+            if resize || jump { rendered = nil }
             setNeedsLayout()
         }
     }
@@ -449,6 +458,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         } else { point = next.position(jumpTo ?? model.start) }
         requested = requested.filter { $0 == model.before?.id || $0 == model.after?.id }
         lane = next
+        needsCardLayout = true
         rendered = nil
         dirty = false
         jumpTo = nil
@@ -479,16 +489,29 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         let lower = vertical ? top : lane.index(bounds.minX)
         let upper = lane.index(vertical ? bounds.maxY-0.5 : bounds.maxX-0.5)
         let i = lane.focus(top:top,upper:upper,viewport:bounds)
-        let range = PageWindow.range(first:lower,last:upper,count:lane.cells.count,keeping:rendered)
+        // The small set of text cards lives for the lifetime of the loaded
+        // chapters. Measure labels once, away from the instant of crossing.
+        if needsCardLayout {
+            needsCardLayout = false
+            for key in Array(cards.keys) where lane.indices[key] == nil {
+                cards.removeValue(forKey:key)?.removeFromSuperview()
+            }
+            for cell in lane.cells {
+                if case .boundary = cell.content {
+                    render(cell)
+                    cards[cell.content.key]?.layoutIfNeeded()
+                }
+            }
+        }
+        let range = vertical
+            ? PageWindow.range(first:lower,last:upper,count:lane.cells.count,keeping:rendered)
+            : PageWindow.paged(first:lower,last:upper,count:lane.cells.count,moving:moving,keeping:rendered)
         // Do not allocate sets, walk the view hierarchy or rebuild frames on
         // every scroll tick. Reconcile only when the visible range changes.
         if rendered != range {
             rendered = range
             for key in Array(active.keys) where !range.contains(lane.indices[key] ?? -1) {
                 if let old = active.removeValue(forKey:key) { recycle(old) }
-            }
-            for key in Array(cards.keys) where !range.contains(lane.indices[key] ?? -1) {
-                cards.removeValue(forKey:key)?.removeFromSuperview()
             }
             render(lane.cells[i])
             for j in min(lower,upper)...max(lower,upper) where j != i { render(lane.cells[j]) }
@@ -511,34 +534,47 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         }
         if !vertical && (moving || abs(lane.cells[i].frame.midX-bounds.midX) > 1) { return }
         let cell = lane.cells[i]
-        guard case let .page(e,p,final) = cell.content else { return }
+        guard case let .page(e,p,final) = cell.content else {
+            // Resting on the divider commits the last real page. It never
+            // produces a new scroll target, even on a reverse swipe.
+            if !moving,let saved = pendingSpot { publish(saved,ready:true) }
+            return
+        }
         let ready = active[cell.content.key]?.image != nil
         let fraction = vertical ? max(0,min(1,(bounds.minY-cell.frame.minY)/cell.frame.height)) : 0
         let spot = Spot(e.id,p.page,p.id,Double(fraction))
         let end = final && ready && (!vertical || bounds.maxY >= cell.frame.maxY-1)
-        let reportEnd = end && lastEnd != e.id
+        if end && lastEnd != e.id { pendingEnd = e; lastEnd = e.id }
         if !end { lastEnd = nil }
-        if reportEnd { lastEnd = e.id }
-        // Keep the live scroll independent of SwiftUI, history and bookmark
-        // changes. Still count actual loaded pages and commit chapter edges.
-        if vertical,moving,last?.item == spot.item,!end,!final {
-            if ready,pendingSpot?.leaf != spot.leaf {
+        if moving {
+            // This includes both edges of the divider. Never rebind the SwiftUI
+            // chapter, start OCR or trim the lane in the middle of momentum.
+            if ready {
+                if pendingSpot?.item != spot.item || pendingSpot?.leaf != spot.leaf {
+                    model.traversed(spot)
+                }
                 pendingSpot = spot
-                model.traversed(spot)
             }
             return
         }
+        publish(spot,ready:ready)
+    }
+
+    private func publish(_ spot:Spot,ready:Bool) {
         let changed = pendingSpot != nil || last?.item != spot.item || last?.leaf != spot.leaf || lastReady != ready ||
-                      (!moving && abs((last?.fraction ?? 0)-spot.fraction) > 0.0001)
+                      abs((last?.fraction ?? 0)-spot.fraction) > 0.0001
+        let completed = pendingEnd
         pendingSpot = nil
-        guard changed || reportEnd else { return }
+        pendingEnd = nil
+        guard changed || completed != nil else { return }
         last = spot
         lastReady = ready
         let ticket = model.jump
         DispatchQueue.main.async { [weak self] in
             guard let self,!self.closed,self.model.jump == ticket else { return }
+            if let completed,completed.id != spot.item { self.model.reachedEnd(completed) }
             if changed { self.model.changed(spot,ready) }
-            if reportEnd { self.model.reachedEnd(e) }
+            if let completed,completed.id == spot.item { self.model.reachedEnd(completed) }
         }
     }
 

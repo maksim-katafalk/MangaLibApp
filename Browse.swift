@@ -42,7 +42,7 @@ enum Accent {
     @UIApplicationDelegateAdaptor(LifeCycle.self) private var lifecycle
     @StateObject private var service = Service.main
     @AppStorage("accent") private var accent = Accent.standard
-    @AppStorage("theme") private var theme = 2
+    @AppStorage("theme") private var theme = 0
     @AppStorage("debug.oled") private var oled = false
     private var scheme:ColorScheme? {
         if oled { return .dark }
