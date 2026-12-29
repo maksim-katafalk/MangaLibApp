@@ -44,6 +44,129 @@ xcrun --sdk macosx swiftc -parse-as-library -DACTIVITY_TESTS ActivityData.swift 
 build/ActivityChecks
 xcrun --sdk macosx swiftc -parse-as-library -DOCR_TESTS CreditOCR.swift ReaderData.swift -o build/CreditChecks
 build/CreditChecks
+# Isolated regression probes on the macOS runner. Never shipped in the iOS target.
+sed '/^#if SYNC_TESTS/,$d' SyncModel.swift > build/ProbeSync.swift
+sed '/^#if BATCH_TESTS/,$d' BatchProgress.swift > build/ProbeBatch.swift
+sed '/^#if SWIPE_TESTS/,$d' SwipeTrace.swift > build/ProbeTrace.swift
+{
+  echo 'import SwiftUI'
+  sed -n '/^struct Chapter {/,/^}/p' MangaLib.swift
+  sed -n '/^struct SavedChapter:/,/^}/p' Background.swift
+  sed -n '/^struct DownloadBatch:/,/^}/p' Downloads.swift
+  sed -n '/^@MainActor final class ProgressWriter/,$p' Progress.swift
+  echo 'func restoreManifest(_ data:Data) -> [SavedChapter] { var items = [SavedChapter]()'
+  grep -F 'items = (try? JSONDecoder().decode([SavedChapter].self,from:data))' Background.swift
+  echo 'return items }'
+} > build/ProbeTypes.swift
+cat > build/Probes.swift <<'SWIFT'
+import SwiftUI
+import Foundation
+
+// Local doubles for network and logging only. ProgressWriter and OfflineSync are unchanged.
+@MainActor final class EventLog {
+    static let shared = EventLog()
+    enum Area { case sync }
+    func write(_ a:Area,_ message:StaticString,error:Error) {}
+}
+@MainActor final class Service {
+    var user:Int? = 42
+    var books:[Book] = []
+    var warning:String?
+    var online = false
+    var attempts = 0
+    var value = Mark(item:7,status:1,page:2,updated:nil)
+    func mark(_ book:Book) async throws -> Mark { value }
+    func update(_ book:Book,from:Mark,chapter:Chapter,to page:Int,item:Int,valid:()->Bool = {true}) async throws -> Mark {
+        attempts += 1
+        guard online else { throw URLError(.notConnectedToInternet) }
+        guard valid() else { throw CancellationError() }
+        value = Mark(item:item,status:1,page:page,updated:nil)
+        return value
+    }
+}
+
+@main enum Probes {
+    @MainActor static func main() async throws {
+        let d = UserDefaults.standard
+        for key in ["privateReading","manualOnly","pendingPositions.v1"] { d.removeObject(forKey:key) }
+        let uid = 42, origin = UUID().uuidString
+        let book = Book(["media":["slug_url":"1-A","name":"A"]])!
+        let second = Book(["media":["slug_url":"2-B","name":"B"]])!
+        let e = Edition(id:7,order:1,volume:"1",num:"1",branch:2,team:"test")
+        let when = Date(timeIntervalSince1970:100)
+        let a = Visit(book:book,edition:e,page:8,date:when)
+        let b = Visit(book:second,edition:e,page:2,date:when)
+        let spot = Spot(7,8)
+        let key = CloudSnapshot.placeKey(uid,book.id)
+        let writer = ProgressWriter(), api = Service(), old = api.value
+        let mark = Binding<Mark?>.constant(old)
+        spot.write(key)
+        writer.offer(api,book,mark,e,spot,10)
+        writer.flush(api,book,mark)
+        for _ in 0..<100 where writer.note == nil { try await Task.sleep(for:.milliseconds(5)) }
+        precondition(writer.note != nil && api.attempts == 1)
+        api.online = true
+        writer.flush(api,book,mark)
+        try await Task.sleep(for:.milliseconds(1350))
+        await OfflineSync.shared.drain(api)
+        print("AUDIT 01 reconnect: calls",api.attempts,"local",Spot.read(key)?.page ?? -1,"server",api.value.page,"queued",OfflineSync.shared.entries.count)
+        OfflineSync.shared.record(uid,book,e,spot,old,10)
+        await OfflineSync.shared.drain(api)
+        precondition(api.value.page == 8 && OfflineSync.shared.entries.isEmpty)
+        print("AUDIT 02 control offline queue delivered page",api.value.page)
+        let base = CloudSnapshot(owner:uid,values:[:],history:[],places:[:],pins:[],watches:[],stats:ReadingArchive(owner:uid,data:ActivityData(),origin:origin))
+        var left = base, right = base
+        left.history = [a]; left.places = [book.id:spot]; left.pins = [book.id]
+        right.history = [b]; right.places = [second.id:Spot(7,2)]; right.pins = [second.id]
+        let sentA = try left.combined(with:base,base:base,origin:origin)
+        let sentB = try right.combined(with:base,base:base,origin:origin)
+        let replay = try left.combined(with:sentB,base:sentA,origin:origin)
+        let serial = try right.combined(with:sentA,base:base,origin:origin)
+        precondition(serial.history.count == 2 && serial.pins.count == 2)
+        print("AUDIT 03 serial history/pins",serial.history.count,serial.pins.count,"stale write then sync",replay.history.count,replay.pins.count,"kept A",replay.history.contains(a))
+        let saved = SavedChapter(id:UUID(),owner:uid,book:book,edition:e,leaves:[])
+        let ok = try JSONEncoder().encode(saved)
+        let arr = { (extra:String) in Data(("["+String(decoding:ok,as:UTF8.self)+extra+"]").utf8) }
+        precondition(restoreManifest(arr("")).count == 1)
+        print("AUDIT 04 manifest valid and malformed row: recovered",restoreManifest(arr(",{}")).count)
+        let job = DownloadBatch(id:UUID(),owner:uid,book:book,baseline:nil,pending:[],expected:[e.id])
+        let p = job.progress([])
+        print("AUDIT 05 missing chapter: active",p.active,"done",p.complete,"errors",p.failed,"pending",job.pending.count,"reserved",job.ids.contains(e.id))
+        let clean = try JSONEncoder().encode([a])
+        let history = Data((String(String(decoding:clean,as:UTF8.self).dropLast())+",{}]").utf8)
+        print("AUDIT 06 history after adding B: valid",Visit.decodeHistory(b.prepending(to:clean)).count,"one broken row",Visit.decodeHistory(b.prepending(to:history)).count)
+        var trace = SwipeBuffer(origin:1)
+        trace.record(.gesture(.begin,0,0,0,0),at:1)
+        trace.record(.frame(.drag,1,1.008,0,0,1,2,0),at:1)
+        trace.record(.gesture(.lift,100,0,100,200),at:1.049)
+        trace.record(.frame(.glide,1.050,1.058,100,100,1,2,0),at:1.050)
+        print("AUDIT 07 phase change 49ms drag + 1ms glide",String(decoding:trace.report(header:"test").data,as:UTF8.self).split(separator:"\n").first(where:{$0.hasPrefix("gapsOver")}) ?? "")
+        var checks = 0
+        for count in 1...96 {
+            for gap in 2...9 {
+                var rows = [[String:Any]]()
+                for n in 1...count {
+                    var branches = [["id":n*10,"teams":[["name":"B"]]] as [String:Any]]
+                    if n % gap != 0 { branches.append(["id":n*10+1,"teams":[["name":"A"]]]) }
+                    rows.append(["item_number":n,"volume":"1","number":String(n),"branches":branches])
+                }
+                let editions = Edition.parse(rows)
+                let groups = TranslationGroup.groups(editions)
+                let chosen = TranslationGroup.automatic(editions,groups:groups,preferred:"team.a")
+                precondition(chosen.map(\.order) == Array(1...count))
+                precondition(chosen.allSatisfy{$0.team == ($0.order % gap == 0 ? "B" : "A")})
+                checks += 1
+            }
+        }
+        print("AUDIT 08 translation fallback and order combinations passed",checks)
+        let settings = Set(CloudSnapshot.limits.keys).union(CloudSnapshot.switches)
+        let keys = ["reader.mode","reader.noPrefetch","reader.noBackSwipe","reader.chapterArrows","reader.background","reader.gap","reader.tapEdges","reader.counter","reader.awake","reader.startHidden"]
+        print("AUDIT 09 reader settings",keys.filter{settings.contains($0)}.count,"of",keys.count)
+    }
+}
+SWIFT
+xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" -parse-as-library -DSYNC_TESTS build/SyncTypes.swift ReaderData.swift ActivityData.swift build/Probe*.swift -o build/RegressionProbes
+build/RegressionProbes
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 ios=(xcrun --sdk iphoneos swiftc -sdk "$sdk" -swift-version 5 -parse-as-library -target arm64-apple-ios18.0 -O)
 "${ios[@]}" *.swift -o "$app/MangaLib"
