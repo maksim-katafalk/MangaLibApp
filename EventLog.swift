@@ -90,6 +90,7 @@ import UniformTypeIdentifiers
         }
     }
     func clear() {
+        SwipeTrace.shared.clear()
         buffer = LogBuffer()
         let url = file
         disk.async { try? FileManager.default.removeItem(at:url) }
@@ -126,7 +127,10 @@ struct LogView:View {
         let output = LogBuffer.report(rows,header:summary + "\n" + flags)
         List {
             Section {
-                Toggle("Вести журнал",isOn:Binding(get:{!disabled},set:{disabled = !$0})).disabled(privacy)
+                Toggle("Вести журнал",isOn:Binding(get:{!disabled},set:{enabled in
+                    disabled = !enabled
+                    if !enabled { SwipeTrace.shared.clear() }
+                })).disabled(privacy)
                 if !privacy {
                     AccentSegments("События",selection:$errors,items:[("Все",false),("Ошибки",true)])
                     Picker("Раздел",selection:$area) {
@@ -138,6 +142,7 @@ struct LogView:View {
                 Text(privacy ? "В приватном режиме журнал скрыт и запись приостановлена." : "На устройстве хранятся до 350 событий за последние 7 дней. В отчёт попадут только выбранные события, версия приложения и iOS. Адреса, токены и названия тайтлов не записываются.")
             }
             if !privacy {
+                SwipeTraceSection(canStart:false)
                 Section {
                     ShareLink(item:DiagnosticFile(data:Data(output.utf8)),preview:SharePreview("MangaLib-Log.txt",image:Image(systemName:"doc.text"))) {
                         AccentRow("Поделиться файлом",systemImage:"square.and.arrow.up")

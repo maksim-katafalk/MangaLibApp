@@ -101,20 +101,22 @@ actor PageBytes {
         credits.removeAll()
         Artwork.http.configuration.urlCache?.removeAllCachedResponses()
     }
-    func get(_ url:URL,wifiOnly:Bool = false) async throws -> Data {
+    func get(_ url:URL,wifiOnly:Bool = false,clock:SwipeImageClock? = nil) async throws -> Data {
         try Task.checkCancellation()
-        if url.isFileURL { return try Data(contentsOf:url,options:.mappedIfSafe) }
-        if let data = ram.object(forKey:url as NSURL) { return data as Data }
+        if url.isFileURL { clock?.source(.download); return try Data(contentsOf:url,options:.mappedIfSafe) }
+        if let data = ram.object(forKey:url as NSURL) { clock?.source(.ram); return data as Data }
         let key = Fetch(url:url,wifi:wifiOnly,revision:Routes.shared.epoch)
-        if let task = pending[key]?.task { return try await task.value }
+        if let task = pending[key]?.task { clock?.source(.shared); return try await task.value }
         let epoch = generation
         let retain = clearing == 0 && !Privacy.isOn && Leaf.location(url.absoluteString) != nil
         let path = cacheFile(url)
         if retain, let bytes = try? Data(contentsOf:path,options:.mappedIfSafe) {
+            clock?.source(.cache)
             disk.touch(path)
             ram.setObject(bytes as NSData,forKey:url as NSURL,cost:bytes.count)
             return bytes
         }
+        clock?.source(.network)
         let task = Task<Data,Error> {
             var request = URLRequest(url:url)
             if wifiOnly { request.allowsCellularAccess = false }

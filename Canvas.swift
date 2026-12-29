@@ -5,7 +5,9 @@ import ImageIO
 // thread. Serial decoding also bounds the peak memory of simultaneous fetches.
 private actor PageRasterizer {
     static let shared = PageRasterizer()
-    func decode(_ bytes:Data,width:CGFloat) throws -> UIImage {
+    func decode(_ bytes:Data,width:CGFloat,clock:SwipeImageClock?) throws -> UIImage {
+        clock?.decodeStarted()
+        defer { clock?.decodeFinished() }
         try Task.checkCancellation()
         return try autoreleasepool {
             guard let source = CGImageSourceCreateWithData(bytes as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
@@ -39,12 +41,13 @@ enum Artwork {
         c.httpCookieStorage = nil
         return URLSession(configuration:c)
     }()
-    static func image(_ url:URL, width:CGFloat,coverOnline:Bool? = nil,wifiOnly:Bool = false) async throws -> UIImage {
+    static func image(_ url:URL, width:CGFloat,coverOnline:Bool? = nil,wifiOnly:Bool = false,clock:SwipeImageClock? = nil) async throws -> UIImage {
         let bytes:Data
         if let coverOnline { bytes = try await CoverCache.shared.get(url,online:coverOnline) }
-        else { bytes = try await PageBytes.shared.get(url,wifiOnly:wifiOnly) }
+        else { bytes = try await PageBytes.shared.get(url,wifiOnly:wifiOnly,clock:clock) }
+        clock?.bytesReady()
         try Task.checkCancellation()
-        return try await PageRasterizer.shared.decode(bytes,width:width)
+        return try await PageRasterizer.shared.decode(bytes,width:width,clock:clock)
     }
 }
 struct BookCover: View {
@@ -77,6 +80,15 @@ private final class LeafView:UIImageView {
     private(set) var source:URL?
     private var resolution:CGFloat = 0
     var onLoad:(()->Void)?
+    private weak var trace:SwipeSession?
+    private var imageClock:SwipeImageClock?
+    private(set) var imageTicket = 0
+
+    private func recordImage(_ result:SwipeImageResult) {
+        guard let clock = imageClock else { return }
+        trace?.add(.image(clock.id,result,clock.snapshot()))
+        imageClock = nil
+    }
 
     override init(frame:CGRect) {
         super.init(frame:frame)
@@ -86,6 +98,9 @@ private final class LeafView:UIImageView {
     required init?(coder:NSCoder) { fatalError() }
 
     func recycle() {
+        recordImage(.cancelled)
+        trace = nil
+        imageTicket = 0
         revision &+= 1
         work?.cancel()
         work = nil
@@ -97,7 +112,8 @@ private final class LeafView:UIImageView {
         image = nil
         onLoad = nil
     }
-    func configure(_ url:URL,width:CGFloat,visible:Bool) {
+    func configure(_ url:URL,width:CGFloat,visible:Bool,trace:SwipeSession?) {
+        self.trace = trace
         source = url
         resolution = width
         fetch(visible:visible)
@@ -110,13 +126,18 @@ private final class LeafView:UIImageView {
         revision &+= 1
         let ticket = revision
         work?.cancel()
+        recordImage(.cancelled)
+        let clock = trace?.request(visible:visible)
+        imageClock = clock
+        imageTicket = clock?.id ?? 0
         if !Privacy.isOn,let cached = Artwork.opening.object(forKey:source as NSURL) {
+            clock?.source(.prepared)
             finish(cached)
             return
         }
         work = Task(priority:visible ? .userInitiated : .utility) { [weak self] in
             do {
-                let ready = try await Artwork.image(source,width:width)
+                let ready = try await Artwork.image(source,width:width,clock:clock)
                 guard !Task.isCancelled,let self,self.revision == ticket else { return }
                 self.finish(ready)
             } catch {
@@ -135,9 +156,11 @@ private final class LeafView:UIImageView {
         wait = nil
         spinner?.stopAnimating()
         UIView.performWithoutAnimation { image = value }
+        recordImage(.ready)
         onLoad?()
     }
     private func failed(_ message:String) {
+        recordImage(.failed)
         work = nil
         wait?.cancel()
         wait = nil
@@ -289,6 +312,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     // Time only active gestures, and only on request. Timestamp gaps measure
     // app-side display callbacks, not a claim about the panel's actual FPS.
     private var displayLink:CADisplayLink?
+    private weak var trace:SwipeSession?
     private var gaps = ScrollGaps()
     private var waitingForPixels = false
     private func startSampling() {
@@ -308,6 +332,25 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         // until the compositor has finished the turn.
         if let position = horizontalDrag?.frame(at:link.timestamp,interval:link.targetTimestamp-link.timestamp) {
             moveStage(to:position)
+        }
+        if let trace,let lane,!lane.cells.isEmpty {
+            // Read only. Neither the sampled presentation layer nor the reported
+            // gaps are ever fed back into the paging or prefetch algorithms.
+            let modelX = stage.bounds.minX-stage.transform.tx
+            let shown = stage.layer.presentation().map { $0.bounds.minX-$0.transform.m41 }
+            let x = shown ?? modelX
+            let left = lane.index(x),right = lane.index(x+bounds.width-0.5)
+            var waiting = 0
+            func ticket(_ index:Int,_ mask:Int) -> Int {
+                let key = lane.cells[index].content.key
+                guard case .page = key else { return -1 }
+                let view = active[key]
+                if view?.image == nil { waiting |= mask }
+                return view?.imageTicket ?? 0
+            }
+            let a = ticket(left,1)
+            let b = left == right ? a : ticket(right,2)
+            trace.add(.frame(settling ? .glide : .drag,link.timestamp,link.targetTimestamp,modelX,shown,a,b,waiting))
         }
         guard model.measure else { return }
         if !vertical,let lane,!lane.cells.isEmpty {
@@ -333,6 +376,9 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     }
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if !vertical,!closed,trace == nil,let screen = window?.windowScene?.screen {
+            trace = SwipeTrace.shared.begin(mode:model.mode,screen:screen)
+        }
         if window == nil {
             if !vertical && moving { finishAtNearestPage() }
             stopSampling()
@@ -467,6 +513,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
             // The model layer may already be a whole page ahead. Always pick
             // up at the position that the render server is actually showing.
             let origin = displayedX
+            trace?.add(.gesture(settling ? .interrupt : .begin,shift.x,speed.x,origin,origin))
             panBaseline = settling ? shift.x : 0
             if settling {
                 UIView.performWithoutAnimation {
@@ -481,6 +528,9 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
             fallthrough
         case .changed:
             horizontalDrag?.update(translation:shift.x-panBaseline,velocity:-speed.x,at:CACurrentMediaTime())
+            if let trace,let tracking = horizontalDrag {
+                trace.add(.gesture(.move,shift.x,speed.x,displayedX,tracking.position))
+            }
             if displayLink == nil,let tracking = horizontalDrag { moveStage(to:tracking.position) }
         case .ended,.cancelled,.failed:
             if downIntent {
@@ -494,6 +544,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
             if ended { tracking.update(translation:shift.x-panBaseline,velocity:-speed.x,at:now) }
             let velocity = ended ? tracking.release(velocity:-speed.x,at:now) : 0
             let x = tracking.drag.destination(x:tracking.position,velocity:velocity,cancelled:!ended)
+            trace?.add(.gesture(ended ? .lift : .cancel,shift.x,speed.x,tracking.position,x))
             // Use the last input for the decision, but start the animation
             // from the drawn position, with no jump to an unseen final sample.
             horizontalDrag = nil
@@ -514,6 +565,8 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
             return
         }
         let motion = HorizontalGlide(from:start,to:x,velocity:velocity,width:bounds.width)
+        trace?.add(.gesture(.animate,0,velocity,start,x))
+        trace?.add(.curve(motion.duration,motion.controlY))
         let animation = CABasicAnimation(keyPath:"transform.translation.x")
         animation.fromValue = stage.bounds.minX-start
         animation.toValue = stage.bounds.minX-x
@@ -582,6 +635,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         let point = lane.clamp(target)
         guard point != screenRect.origin else { return }
         if !vertical {
+            trace?.add(.gesture(.tap,0,0,displayedX,point.x))
             slide(to:point.x,velocity:0)
             return
         }
@@ -633,11 +687,13 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     func scrollViewDidEndDecelerating(_ scrollView:UIScrollView) { settle() }
     func scrollViewDidEndScrollingAnimation(_ scrollView:UIScrollView) { animatingTap = false; settle() }
     private func settle() {
+        trace?.add(.gesture(.settle,0,0,displayedX,displayedX))
         stopSampling()
         if let deferred { apply(deferred,settled:true) }
         setNeedsLayout()
     }
     func clear() {
+        if trace != nil { SwipeTrace.shared.finish() }
         stopSampling()
         closed = true
         if !vertical { cancelTurn() }
@@ -687,7 +743,13 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         super.layoutSubviews()
         guard !closed,!layingOut,bounds.width > 0,bounds.height > 0 else { return }
         layingOut = true
-        defer { layingOut = false }
+        let layoutStart = trace == nil ? nil : CACurrentMediaTime()
+        defer {
+            layingOut = false
+            if let trace,let layoutStart {
+                trace.add(.layout(CACurrentMediaTime()-layoutStart,bounds.width,stage.bounds.minX-stage.transform.tx))
+            }
+        }
         if !vertical,moving {
             if bounds.size == lane?.viewport { return }
             finishAtNearestPage()
@@ -838,7 +900,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
                 self.setNeedsLayout()
             }
             active[key] = v
-            v.configure(leaf.url,width:width,visible:screenRect.intersects(cell.frame))
+            v.configure(leaf.url,width:width,visible:screenRect.intersects(cell.frame),trace:trace)
         }
     }
 }

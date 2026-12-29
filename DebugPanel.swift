@@ -96,6 +96,7 @@ private struct DebugPanel:View {
             } footer: {
                 Text("После свайпа в журнале «Читалка» появятся число пауз длиннее 33 мс, самый долгий интервал между кадрами и время ожидания изображений, если оно было. В приватном режиме замер отключён.")
             }
+            SwipeTraceSection(canStart:true)
             Section {
                 AccentSegments("Задержка",selection:$delay,items:ChapterTest.intervals.map{ ("\($0) с",$0) })
                 AccentButton(due == nil ? "Запланировать уведомление" : "Перенести уведомление",systemImage:"bell.badge") { schedule() }

@@ -147,7 +147,7 @@ struct Home:View {
                 api.checkOnReturn()
                 refresh()
             }
-            if state == .background { Shelf.shared.schedule(); LifeCycle.plan() }
+            if state == .background { SwipeTrace.shared.finish(); Shelf.shared.schedule(); LifeCycle.plan() }
         }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
             IslandController.shared.foreground()
@@ -170,7 +170,7 @@ struct Home:View {
             if manual { OfflineSync.shared.forget(api.owner) } else { resumePending() }
         }
         .onChange(of:incognito) { _,on in
-            if on { ChapterTest.cancel() }
+            if on { ChapterTest.cancel(); SwipeTrace.shared.clear() }
             if on { SyncStore.shared.stop() } else { SyncStore.shared.run(api) }
             DownloadQueue.shared.wake(api)
             LifeCycle.plan()
