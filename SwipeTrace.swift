@@ -66,6 +66,8 @@ struct SwipeBuffer:Sendable {
         func us(_ time:Double?) -> Int { time.map { Int((($0-origin)*1_000_000).rounded()) } ?? -1 }
         func pt(_ value:CGFloat) -> Int { Int(exactly:(value*100).rounded()) ?? 0 }
         var previous:Double?
+        var previousPhase:SwipePhase?
+        var boundary = false, mixedGaps = 0
         var frames = 0, waits = 0, dragGaps = 0, glideGaps = 0, slowest = 0
         var maxDecode = 0, failures = 0
         var body = ""
@@ -75,7 +77,13 @@ struct SwipeBuffer:Sendable {
             body += "\(time)\t\(row.turn)\t"
             switch row.event {
             case let .gesture(step,x,v,position,target):
-                if step == .begin || step == .tap || step == .settle { previous = nil }
+                if step == .begin || step == .tap || step == .settle {
+                    previous = nil
+                    previousPhase = nil
+                    boundary = false
+                } else if step == .lift || step == .cancel || step == .interrupt {
+                    boundary = true
+                }
                 body += "\(step.rawValue)\t\(pt(x))\t\(Int(exactly:v.rounded()) ?? 0)\t\(pt(position))\t\(pt(target))"
             case let .frame(phase,stamp,target,model,presented,left,right,missing):
                 let gap = previous.map { us(stamp)-us($0) } ?? 0
@@ -84,8 +92,11 @@ struct SwipeBuffer:Sendable {
                 if missing != 0 { waits += 1 }
                 slowest = max(slowest,gap)
                 if gap > 33833 {
-                    if phase == .drag { dragGaps += 1 } else { glideGaps += 1 }
+                    if boundary || previousPhase != phase { mixedGaps += 1 }
+                    else if phase == .drag { dragGaps += 1 } else { glideGaps += 1 }
                 }
+                previousPhase = phase
+                boundary = false
                 let actual = presented.map { String(pt($0)) } ?? "NA"
                 body += "\(phase.rawValue)\t\(us(stamp))\t\(us(target))\t\(gap)\t\(pt(model))\t\(actual)\t\(left)\t\(right)\t\(missing)"
             case let .request(id,visible):
@@ -103,12 +114,13 @@ struct SwipeBuffer:Sendable {
         }
         let summary = "Жестов и нажатий — \(turn) · замеров — \(frames) · самый длинный интервал — \((slowest+500)/1000) мс"
         let intro = """
-        MangaLib SwipeTrace v1
+        MangaLib SwipeTrace v2
         \(header)
         \(summary)
-        gapsOver33ms.drag=\(dragGaps) gapsOver33ms.glide=\(glideGaps) maxGapUs=\(slowest) samplesWaiting=\(waits) maxDecodeUs=\(maxDecode) imageErrors=\(failures) droppedRows=\(dropped)
+        gapsOver33ms.drag=\(dragGaps) gapsOver33ms.glide=\(glideGaps) gapsOver33ms.boundary=\(mixedGaps) maxGapUs=\(slowest) samplesWaiting=\(waits) maxDecodeUs=\(maxDecode) imageErrors=\(failures) droppedRows=\(dropped)
         Times in us relative to start (-1 unavailable). Positions in 0.01 pt. Velocity in pt/s.
         Callback intervals are not screen FPS. Presentation layer is sampled before compositing.
+        A gap spanning release, cancellation, interruption or a phase change is counted only in boundary.
         Columns: callback_us turn event ...
         begin/interrupt/move/lift/cancel: fingerDx fingerVelocityX pageX proposedX
         tap/animate/settle: zero pageVelocityX pageX targetX
@@ -119,7 +131,7 @@ struct SwipeBuffer:Sendable {
         curve: duration_us initialBezierControlY
         layout: duration_us width pageX
         """
-        let detail = "Интервалы дольше 33 мс под пальцем — \(dragGaps), после отпускания — \(glideGaps)."
+        let detail = "Интервалы дольше 33 мс под пальцем — \(dragGaps), после отпускания — \(glideGaps), на границе жестов и фаз — \(mixedGaps)."
         return (Data((intro+"\n"+body).utf8),summary+"\n"+detail)
     }
 }
@@ -141,7 +153,7 @@ struct SwipeBuffer:Sendable {
         b.record(.request(2,false),at:15.1)
         let text = String(decoding:b.report(header:"test").data,as:UTF8.self)
         precondition(b.turn == 2 && b.dropped == 1 && b.rows.count == 10)
-        precondition(text.contains("gapsOver33ms.drag=1 gapsOver33ms.glide=1 maxGapUs=56000 samplesWaiting=1 maxDecodeUs=9000"))
+        precondition(text.contains("gapsOver33ms.drag=1 gapsOver33ms.glide=0 gapsOver33ms.boundary=1 maxGapUs=56000 samplesWaiting=1 maxDecodeUs=9000"))
         precondition(text.contains("lift\t-2400\t-800\t2500\t39000"))
         precondition(text.contains("image\t1\tready\tcache\t11000\t12000\t21000"))
         precondition(text.contains("10001000\t2\tdrag\t10000000\t10008000\t0\t39000\tNA"))
@@ -155,6 +167,14 @@ struct SwipeBuffer:Sendable {
         let back = String(decoding:reversal.report(header:"test").data,as:UTF8.self)
         precondition(reversal.turn == 2 && back.contains("maxGapUs=10000") && back.contains("imageErrors=1"))
         precondition(back.contains("image\t2\tfailed\tnetwork\t-1\t-1\t-1"))
+        var mixed = SwipeBuffer(origin:1)
+        mixed.record(.gesture(.tap,0,0,0,40),at:1)
+        mixed.record(.frame(.glide,1,1.008,0,0,1,2,0),at:1)
+        mixed.record(.frame(.glide,1.045,1.053,0,0,1,2,0),at:1.045)
+        mixed.record(.gesture(.interrupt,1,0,0,40),at:1.05)
+        mixed.record(.frame(.drag,1.09,1.098,0,0,1,2,0),at:1.09)
+        let split = String(decoding:mixed.report(header:"test").data,as:UTF8.self)
+        precondition(split.contains("gapsOver33ms.drag=0 gapsOver33ms.glide=1 gapsOver33ms.boundary=1"))
         let clock = SwipeImageClock(id:2)
         clock.source(.ram)
         clock.bytesReady()

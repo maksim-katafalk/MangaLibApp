@@ -9,40 +9,68 @@ struct Visit:Equatable,Codable, Identifiable {
     static func key(_ owner:Int) -> String { "history.v1.\(owner)" }
     static func decodeHistory(_ data:Data?) -> [Visit] {
         guard let data else { return [] }
-        return (try? JSONDecoder().decode([Visit].self,from:data)) ?? []
+        return LocalRecords<Visit>(data).rows
     }
     static func list(_ owner:Int) -> [Visit] {
-        decodeHistory(UserDefaults.standard.data(forKey:key(owner)))
+        let d = UserDefaults.standard, k = key(owner)
+        let raw = d.data(forKey:k)
+        let records = LocalRecords<Visit>(raw,backup:d.data(forKey:k+".backup"))
+        let rows = Array(records.rows.prefix(150))
+        if records.repaired, d.data(forKey:k) == raw {
+            if let raw { d.set(raw,forKey:k+".damaged") }
+            save(owner,rows)
+        }
+        return rows
     }
-    func prepending(to data:Data?) -> Data? {
-        let rows = Self.decodeHistory(data).filter { $0.id != id }
-        return try? JSONEncoder().encode([self] + Array(rows.prefix(149)))
+    func prepending(to data:Data?,backup:Data? = nil) -> (data:Data, repaired:Bool)? {
+        let records = LocalRecords<Visit>(data,backup:backup)
+        let rows = records.rows.filter { $0.id != id }
+        guard let bytes = try? JSONEncoder().encode([self] + Array(rows.prefix(149))) else { return nil }
+        return (bytes,records.repaired)
     }
     static func save(_ owner:Int, _ items:[Visit]) {
         if let data = try? JSONEncoder().encode(Array(items.prefix(150))) {
-            UserDefaults.standard.set(data,forKey:key(owner))
+            store(data,owner:owner)
         }
+    }
+    static func store(_ data:Data,owner:Int) {
+        let d = UserDefaults.standard, k = key(owner)
+        d.set(data,forKey:k)
+        d.set(data,forKey:k+".backup")
+    }
+    static func cuts(_ owner:Int) -> [String:Date] {
+        UserDefaults.standard.dictionary(forKey:key(owner)+".removed") as? [String:Date] ?? [:]
+    }
+    static func recordCuts(_ dates:[String:Date],_ owner:Int) {
+        UserDefaults.standard.set(dates,forKey:key(owner)+".removed")
     }
     func record(_ owner:Int) {
         guard !Privacy.isOn else { return }
-        let history = Self.key(owner)
-        if let updated = prepending(to:UserDefaults.standard.data(forKey:history)) {
-            UserDefaults.standard.set(updated,forKey:history)
-        }
+        Self.save(owner,[self] + Self.list(owner).filter { $0.id != id })
     }
-    static func erase(_ owner:Int, book:String? = nil) {
+    static func erase(_ owner:Int, book:String? = nil,explicit:Bool = true) {
+        let history = list(owner)
+        if explicit {
+            var removed = cuts(owner)
+            for v in history where book == nil || book == v.id {
+                removed[v.id] = max(v.date,removed[v.id] ?? .distantPast)
+            }
+            recordCuts(removed,owner)
+            UserDefaults.standard.removeObject(forKey:key(owner)+".damaged")
+        }
         let prefix = "place.\(owner)." + (book ?? "")
         for key in UserDefaults.standard.dictionaryRepresentation().keys where
           book == nil ? key.hasPrefix(prefix) : (key == prefix || key.hasPrefix(prefix+".")) {
             UserDefaults.standard.removeObject(forKey:key)
         }
-        save(owner,book == nil ? [] : list(owner).filter{$0.id != book})
+        save(owner,book == nil ? [] : history.filter{$0.id != book})
     }
 }
 
 @MainActor final class ProgressWriter:ObservableObject {
     struct Change {
         let owner:Int
+        let edition:Edition
         let chapter:Chapter
         let spot:Spot
         let manual:Bool
@@ -54,9 +82,16 @@ struct Visit:Equatable,Codable, Identifiable {
     private var blocked = false
     private var revision = 0
 
+    static func temporary(_ error:Error) -> Bool {
+        if let url = error as? URLError {
+            return [.timedOut,.notConnectedToInternet,.networkConnectionLost,.cannotConnectToHost,
+                    .cannotFindHost,.dnsLookupFailed,.dataNotAllowed,.internationalRoamingOff].contains(url.code)
+        }
+        return (error as? Problem)?.retryable == true
+    }
     func offer(_ api:Service,_ book:Book,_ mark:Binding<Mark?>,_ e:Edition,_ spot:Spot,_ count:Int, manual:Bool = false) {
         guard let owner = api.user, !Privacy.isOn, manual || Privacy.autoSync, (mark.wrappedValue?.status ?? 0) > 0, !blocked else { return }
-        pending = Change(owner:owner,chapter:Chapter(title:e.title,order:e.order,count:count),spot:spot,manual:manual)
+        pending = Change(owner:owner,edition:e,chapter:Chapter(title:e.title,order:e.order,count:count),spot:spot,manual:manual)
         delay?.cancel()
         revision += 1
         if manual { flush(api,book,mark); return }
@@ -71,6 +106,7 @@ struct Visit:Equatable,Codable, Identifiable {
         guard !working, !blocked, let change = pending, let old = mark.wrappedValue else { return }
         pending = nil
         guard api.user == change.owner, !Privacy.isOn, change.manual || Privacy.autoSync else { return }
+        let ticket = revision
         let p = change.spot
         guard old.item != p.item || old.page != p.page else { if note != nil { note = nil }; return }
         working = true
@@ -88,6 +124,21 @@ struct Visit:Equatable,Codable, Identifiable {
                 if change.manual { note = "Сохранено на MangaLib" }
             } catch {
                 EventLog.shared.write(.sync,"Не удалось сохранить позицию",error:error)
+                if ticket == revision, api.user == change.owner, !change.manual, Privacy.autoSync,
+                   Self.temporary(error), mark.wrappedValue == old {
+                    let key = "place.\(change.owner).\(book.id)"
+                    // A close or a newer reader can have saved a different position.
+                    if let latest = Spot.read(key), latest.item == p.item, latest.page == p.page {
+                        OfflineSync.shared.record(change.owner,book,change.edition,p,old,change.chapter.count) { [weak self,weak api] fresh in
+                            guard let self, self.revision == ticket,api?.user == change.owner,mark.wrappedValue == old else { return }
+                            mark.wrappedValue = fresh
+                            self.note = nil
+                        }
+                        OfflineSync.shared.retrySoon(api)
+                        note = "Позиция сохранена на устройстве. Повторим отправку автоматически."
+                        return
+                    }
+                }
                 if error.localizedDescription.contains("изменилась") { blocked = true }
                 note = error is Problem ? error.localizedDescription : "Нет связи с MangaLib. Позиция сохранена на устройстве."
             }
@@ -96,7 +147,8 @@ struct Visit:Equatable,Codable, Identifiable {
 }
 
 // Only an already verified MangaLib bookmark can be updated after offline reading.
-struct DeferredPosition:Codable {
+struct DeferredPosition:Codable,Identifiable {
+    var id:UUID { revision }
     let owner:Int
     let book:Book
     let edition:Edition
@@ -109,17 +161,32 @@ struct DeferredPosition:Codable {
 
 @MainActor final class OfflineSync:ObservableObject {
     static let shared = OfflineSync()
+    private var completions:[UUID:(Mark)->Void] = [:]
     @Published var entries:[DeferredPosition] = [] {
         didSet {
+            completions = completions.filter { pair in entries.contains { $0.revision == pair.key } }
             if let bytes = try? JSONEncoder().encode(entries) {
                 UserDefaults.standard.set(bytes,forKey:"pendingPositions.v1")
             }
         }
     }
     private var running = false
+    private var retryTask:Task<Void,Never>?
+    func retrySoon(_ api:Service) {
+        guard retryTask == nil else { return }
+        retryTask = Task { [weak self,weak api] in
+            defer { self?.retryTask = nil }
+            for delay in [3,12,45] {
+                do { try await Task.sleep(for:.seconds(delay)) } catch { return }
+                guard let self,let api,let uid = api.user, Privacy.autoSync,
+                      self.entries.contains(where:{$0.owner == uid}) else { return }
+                await self.drain(api)
+            }
+        }
+    }
     init() {
         if let data = UserDefaults.standard.data(forKey:"pendingPositions.v1") {
-            entries = (try? JSONDecoder().decode([DeferredPosition].self,from:data)) ?? []
+            entries = LocalRecords<DeferredPosition>(data).rows
         }
     }
     func forget(_ owner:Int,_ id:String? = nil) {
@@ -127,11 +194,13 @@ struct DeferredPosition:Codable {
             entries.removeAll{$0.owner == owner && (id == nil || $0.book.id == id)}
         }
     }
-    func record(_ owner:Int,_ book:Book,_ edition:Edition,_ p:Spot,_ baseline:Mark?,_ count:Int) {
+    func record(_ owner:Int,_ book:Book,_ edition:Edition,_ p:Spot,_ baseline:Mark?,_ count:Int,done:((Mark)->Void)? = nil) {
         guard owner > 0, Privacy.autoSync, let baseline,baseline.status > 0 else { return }
         forget(owner,book.id)
         guard p.item != baseline.item || p.page != baseline.page else { return }
-        entries.append(DeferredPosition(owner:owner,book:book,edition:edition,pages:count,spot:p,baseline:baseline,revision:UUID()))
+        let rev = UUID()
+        entries.append(DeferredPosition(owner:owner,book:book,edition:edition,pages:count,spot:p,baseline:baseline,revision:rev))
+        completions[rev] = done
     }
     func drain(_ api:Service) async {
         guard !running, Privacy.autoSync, let uid = api.user else { return }
@@ -149,12 +218,16 @@ struct DeferredPosition:Codable {
                 let current = try await api.mark(item.book)
                 guard valid() else { continue }
                 if current != item.baseline {
-                    if current.item != item.spot.item || current.page != item.spot.page {
+                    if current.item == item.spot.item && current.page == item.spot.page && current.status == item.baseline.status {
+                        completions[item.revision]?(current)
+                    } else {
                         api.warning = "Закладка «\(item.book.title)» изменилась на сайте. Локальная позиция сохранена отдельно."
                     }
                 } else {
                     let info = Chapter(title:item.edition.title,order:item.edition.order,count:item.pages)
                     let saved = try await api.update(item.book,from:current,chapter:info,to:item.spot.page,item:item.spot.item,valid:valid)
+                    guard valid() else { continue }
+                    completions[item.revision]?(saved)
                     if api.user == uid, let i = api.books.firstIndex(where:{$0.id == item.book.id}) { api.books[i].page = saved.page }
                 }
                 entries.removeAll{$0.revision == item.revision}

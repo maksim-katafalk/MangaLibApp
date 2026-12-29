@@ -30,9 +30,14 @@ private struct SyncFolder:Sendable {
             return try handle.read(upToCount:16*1024*1024+1) ?? Data()
         }
     }
-    func write(_ data:Data,name:String) async throws {
+    func write(_ data:Data,name:String,expected:Data?) async throws {
         try coordinate(name:name,write:true) { url in
             guard !Privacy.isOn else { throw CancellationError() }
+            if FileManager.default.fileExists(atPath:url.path) {
+                guard (try url.resourceValues(forKeys:[.isSymbolicLinkKey])).isSymbolicLink != true else { throw Problem("Недопустимый файл.") }
+                guard expected != nil else { throw CloudConflict() }
+                try CloudConflict.check(Data(contentsOf:url),against:expected)
+            } else if expected != nil { throw CloudConflict() }
             try data.write(to:url,options:.atomic)
         }
     }
@@ -51,11 +56,11 @@ private struct SyncFolder:Sendable {
         case .drive(let d): return try await d.read(name)
         }
     }
-    func write(_ data:Data,name:String) async throws {
+    func write(_ data:Data,name:String,expected:Data? = nil) async throws {
         guard data.count <= 16*1024*1024 else { throw Problem("Размер копии превышает 16 МБ.") }
         switch self {
-        case .folder(let f): try await f.write(data,name:name)
-        case .drive(let d): try await d.write(data,name:name)
+        case .folder(let f): try await f.write(data,name:name,expected:expected)
+        case .drive(let d): try await d.write(data,name:name,expected:expected)
         }
     }
 }
@@ -154,6 +159,20 @@ private struct SyncFolder:Sendable {
         return !Task.isCancelled && defaults.double(forKey:k+"statsLast") != last
     }
     private func exchange(_ api:Service,uid:Int,restore:String?,automatic:Bool = false) async throws {
+        for attempt in 0...2 {
+            do {
+                try await exchangeOnce(api,uid:uid,restore:restore,automatic:automatic)
+                return
+            } catch is CloudConflict {
+                guard attempt < 2,restore == nil else {
+                    throw Problem("Данные изменились на другом устройстве. Повторите синхронизацию.")
+                }
+                EventLog.shared.write(.sync,"Общая копия изменилась. Повторяем объединение")
+                try await Task.sleep(for:.milliseconds(350*(attempt+1)))
+            }
+        }
+    }
+    private func exchangeOnce(_ api:Service,uid:Int,restore:String?,automatic:Bool) async throws {
         let k = Self.key(uid),device = origin
         func check() throws {
             guard api.owner == uid, !Task.isCancelled, !Privacy.isOn, !reading,
@@ -178,17 +197,23 @@ private struct SyncFolder:Sendable {
         let pattern = "^MangaLib-\(uid)-([0-9]{8}|before-[0-9]+)[.]json$"
         versions = names.filter { $0.range(of:pattern,options:.regularExpression) != nil }.sorted(by:>)
         guard restore == nil || versions.contains(restore!) else { throw Problem("Эта версия больше недоступна.") }
-        let base = try? JSONDecoder().decode(CloudSnapshot.self,from:Data(contentsOf:baseURL(uid)))
+        let base = try? CloudSnapshot.decode(Data(contentsOf:baseURL(uid)),owner:uid,origin:device)
         let source = restore ?? current
         var remote:CloudSnapshot?
+        var original:Data?
+        if restore != nil,names.contains(current) {
+            original = try await files.read(current)
+            try check()
+        }
         if names.contains(source) {
             let bytes = try await files.read(source)
             try check()
+            if source == current { original = bytes }
             remote = try CloudSnapshot.decode(bytes,owner:uid,origin:device)
         } else if base != nil || !versions.isEmpty {
             throw Problem("Основная копия не найдена. Проверьте папку или восстановите сохранённую версию.")
         }
-        let local = CloudSnapshot.capture(uid,origin:device,reset:base?.reset)
+        let local = CloudSnapshot.capture(uid,origin:device,base:base)
         var merged = local
         if let remote {
             if restore != nil { merged = remote; merged.reset = UUID() }
@@ -215,11 +240,15 @@ private struct SyncFolder:Sendable {
             versions.insert(backup,at:0)
         }
         if merged != remote {
-            try await files.write(result,name:current)
+            guard local == CloudSnapshot.capture(uid,origin:device,base:base) else {
+                queued = true
+                throw Problem("Данные изменились во время обмена. Повторяем…")
+            }
+            try await files.write(result,name:current,expected:original)
             try check()
         }
         // Avoid overwriting changes made while an upload was in progress.
-        guard local == CloudSnapshot.capture(uid,origin:device,reset:base?.reset) else {
+        guard local == CloudSnapshot.capture(uid,origin:device,base:base) else {
             queued = true
             throw Problem("Данные изменились во время обмена. Повторяем…")
         }

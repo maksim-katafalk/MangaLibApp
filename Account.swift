@@ -8,7 +8,8 @@ typealias Object = [String: Any]
 struct Problem: LocalizedError {
     let message: String
     var errorDescription: String? { message }
-    init(_ message: String) { self.message = message }
+    let retryable:Bool
+    init(_ message: String,retryable:Bool = false) { self.message = message; self.retryable = retryable }
 }
 struct Session: Codable {
     let access: String
@@ -533,7 +534,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         }
         if let message = ConnectionNotice.http(status) {
             EventLog.shared.write(area,"Ошибка HTTP",failed:true,code:status)
-            throw Problem(message)
+            throw Problem(message,retryable:status == 429 || (500...599).contains(status))
         }
         let stage: String
         switch path {

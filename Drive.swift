@@ -100,18 +100,23 @@ import Security
     private let access:String
     private let http = URLSession(configuration:.ephemeral,delegate:RedirectGuard(),delegateQueue:nil)
     private var ids:[String:String] = [:]
+    private var responseTag:String?
     init(_ access:String) { self.access = access }
     deinit { http.finishTasksAndInvalidate() }
-    private func send(_ url:URL,method:String = "GET",type:String = "application/json",body:Data? = nil) async throws -> Data {
+    private func send(_ url:URL,method:String = "GET",type:String = "application/json",body:Data? = nil,matching:String? = nil) async throws -> Data {
         try Task.checkCancellation()
         guard !Privacy.isOn else { throw CancellationError() }
         var request = URLRequest(url:url,timeoutInterval:35)
         request.httpMethod = method
         request.setValue("Bearer "+access,forHTTPHeaderField:"Authorization")
         request.setValue(type,forHTTPHeaderField:"Content-Type")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        if let matching { request.setValue(matching,forHTTPHeaderField:"If-Match") }
         request.httpBody = body
         let (data,response) = try await http.data(for:request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        responseTag = (response as? HTTPURLResponse)?.value(forHTTPHeaderField:"ETag")
+        if status == 412 { throw CloudConflict() }
         if status == 401 { throw Problem("Требуется повторный вход в Google.") }
         if status == 403 { throw Problem("Google Drive отказал в доступе. Проверьте, включён ли Drive API.") }
         guard (200...299).contains(status) else { throw Problem("Ошибка Google Drive (HTTP \(status)).") }
@@ -130,8 +135,9 @@ import Security
                   let rows = obj["files"] as? [[String:String]] else { throw Problem("Не удалось прочитать список Google Drive.") }
             for row in rows {
                 guard let name = row["name"],name.hasPrefix(prefix),let id = row["id"] else { continue }
-                if ids[name] != nil { throw Problem("Найдены две версии с одним именем. Синхронизация остановлена.") }
-                ids[name] = id
+                // Concurrent initial creates may produce two files. All clients
+                // select the same canonical ID and keep both originals intact.
+                ids[name] = min(ids[name] ?? id,id)
             }
             page = obj["nextPageToken"] as? String
         } while page != nil
@@ -141,11 +147,18 @@ import Security
         guard let id = ids[name] else { throw Problem("Версия не найдена.") }
         return try await send(api.appendingPathComponent(id).appending(queryItems:[URLQueryItem(name:"alt",value:"media")]))
     }
-    func write(_ data:Data,name:String) async throws {
+    func write(_ data:Data,name:String,expected:Data?) async throws {
         if let id = ids[name] {
-            _ = try await send(upload.appendingPathComponent(id).appending(queryItems:[.init(name:"uploadType",value:"media")]),method:"PATCH",body:data)
+            guard let expected else { throw CloudConflict() }
+            let latest = try await read(name)
+            try CloudConflict.check(latest,against:expected)
+            let tag = responseTag.flatMap { $0.hasPrefix("W/") ? nil : $0 }
+            _ = try await send(upload.appendingPathComponent(id).appending(queryItems:[.init(name:"uploadType",value:"media")]),method:"PATCH",body:data,matching:tag)
+            let saved = try await read(name)
+            try CloudConflict.check(saved,against:data)
             return
         }
+        guard expected == nil else { throw CloudConflict() }
         let boundary = UUID().uuidString
         var body = Data("--\(boundary)\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".utf8)
         body.append(try JSONSerialization.data(withJSONObject:["name":name,"parents":["appDataFolder"]] as Object))
@@ -156,5 +169,9 @@ import Security
             type:"multipart/related; boundary="+boundary,body:body)
         guard let obj = try JSONSerialization.jsonObject(with:reply) as? Object,let id = obj["id"] as? String else { throw Problem("Не удалось подтвердить запись на Диск.") }
         ids[name] = id
+        if name.hasSuffix("-current.json") {
+            _ = try await list(name)
+            guard ids[name] == id else { throw CloudConflict() }
+        }
     }
 }

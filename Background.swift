@@ -266,13 +266,13 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
 @MainActor final class Shelf:ObservableObject {
     static let shared = Shelf()
     @Published var items:[SavedChapter] = []
-    private(set) var restored = false
+    @Published private(set) var restored = false
     @Published var wireless = false
     private var running:[String:URLSessionTask] = [:]
     var permitted:Bool {
         DownloadPolicy.allowed(wifi:wireless,inBackground:UIApplication.shared.applicationState == .background) && !Privacy.isOn
     }
-    private let manifest = SavedChapter.root.appendingPathComponent("index.json")
+    private var index = LocalIndex<SavedChapter>(SavedChapter.root.appendingPathComponent("index.json"))
     private let fs = FileManager.default
     init() {
         var root = SavedChapter.root
@@ -280,8 +280,13 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
         var flags = URLResourceValues()
         flags.isExcludedFromBackup = true
         try? root.setResourceValues(flags)
-        if let data = try? Data(contentsOf:manifest) {
-            items = (try? JSONDecoder().decode([SavedChapter].self,from:data)) ?? []
+        do {
+            let loaded = try index.load()
+            items = loaded.rows
+            if loaded.repaired { EventLog.shared.write(.download,"Восстановлен индекс загрузок, глав",code:items.count) }
+        } catch {
+            EventLog.shared.write(.download,"Индекс недоступен. Запись приостановлена",error:error)
+            return
         }
         Task { @MainActor in
             for session in Transfer.shared.backgrounds {
@@ -303,13 +308,13 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
                 }
                 items[i] = chapter
             }
-            save()
+            if !items.isEmpty { save() }
             restored = true
             DownloadQueue.shared.wake()
         }
     }
     @discardableResult private func save() -> Bool {
-        do { try JSONEncoder().encode(items).write(to:manifest,options:.atomic); return true }
+        do { try index.save(items); return true }
         catch { EventLog.shared.write(.download,"Не удалось сохранить индекс загрузок",error:error); return false }
     }
     func entry(_ owner:Int,_ edition:Edition) -> SavedChapter? {

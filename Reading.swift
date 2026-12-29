@@ -657,15 +657,17 @@ struct Reader:View {
             p.write(key)
             let history = Visit.key(owner)
             let snapshot = UserDefaults.standard.data(forKey:history)
+            let backup = UserDefaults.standard.data(forKey:history+".backup")
             let entry = Visit(book:book,edition:e,page:p.page,date:Date())
             // Move the history JSON work off the UI thread. A synchronous save
             // on close, a profile switch or a history reset always wins.
             let updated = await Task.detached(priority:.utility) {
-                entry.prepending(to:snapshot)
+                entry.prepending(to:snapshot,backup:backup)
             }.value
             guard let updated,!Task.isCancelled,alive,owner == api.owner,!Privacy.isOn,
                   UserDefaults.standard.data(forKey:history) == snapshot else { return }
-            UserDefaults.standard.set(updated,forKey:history)
+            if updated.repaired,let snapshot { UserDefaults.standard.set(snapshot,forKey:history+".damaged") }
+            Visit.store(updated.data,owner:owner)
         }
         guard moved else { return }
         guard e.inferred != true else { return }

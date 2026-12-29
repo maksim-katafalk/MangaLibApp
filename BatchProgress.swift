@@ -24,7 +24,8 @@ struct BatchProgress {
     init(ids:Set<Int>,pending:Int,errors:Int,pages:[Int:(Int,Int,Int)]) {
         count = ids.count
         active = pending > 0
-        failed = errors
+        let missing = ids.filter { (pages[$0]?.1 ?? 0) <= 0 }.count
+        failed = errors + max(0,missing-pending-errors)
         var fraction = 0.0
         for id in ids {
             guard let (loaded,total,bad) = pages[id],total > 0 else { continue }

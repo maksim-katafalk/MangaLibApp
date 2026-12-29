@@ -10,6 +10,21 @@ struct DownloadBatch:Codable,Identifiable {
     var message:String?
     var expected:Set<Int>?
     var ids:Set<Int> { expected ?? Set((pending + failed).map(\.id)) }
+    func missing(_ items:[SavedChapter]) -> Set<Int> {
+        let stored = items.lazy.filter { $0.owner == owner && $0.book.id == book.id }.map { $0.edition.id }
+        return ids.subtracting(stored).subtracting(pending.map(\.id)).subtracting(failed.map(\.id))
+    }
+    // Rebuild pending work by stable edition ID. Never substitute another team.
+    mutating func requeue(_ items:[SavedChapter],from catalogue:[Edition]) -> Set<Int> {
+        let lost = missing(items)
+        let found = catalogue.filter { lost.contains($0.id) }
+        let unavailable = lost.subtracting(found.map(\.id))
+        expected = ids.subtracting(unavailable)
+        pending += failed + found
+        failed = []
+        message = nil
+        return unavailable
+    }
     func progress(_ items:[SavedChapter]) -> BatchProgress {
         var pages:[Int:(Int,Int,Int)] = [:]
         for c in items where c.owner == owner && c.book.id == book.id {
@@ -21,7 +36,8 @@ struct DownloadBatch:Codable,Identifiable {
 
 @MainActor final class DownloadQueue:ObservableObject {
     static let shared = DownloadQueue()
-    private let file = SavedChapter.root.appendingPathComponent("queue.json")
+    private var index = LocalIndex<DownloadBatch>(SavedChapter.root.appendingPathComponent("queue.json"))
+    private var recovering = Set<UUID>()
     @Published private(set) var batches:[DownloadBatch] = []
     private var running = false
     private var lease:UIBackgroundTaskIdentifier = .invalid
@@ -33,12 +49,14 @@ struct DownloadBatch:Codable,Identifiable {
     }
     private weak var service:Service?
     init() {
-        if let data = try? Data(contentsOf:file) {
-            batches = (try? JSONDecoder().decode([DownloadBatch].self,from:data)) ?? []
-        }
+        do {
+            let loaded = try index.load()
+            batches = loaded.rows
+            if loaded.repaired { EventLog.shared.write(.download,"Восстановлена очередь загрузок, групп",code:batches.count) }
+        } catch { EventLog.shared.write(.download,"Очередь недоступна. Запись приостановлена",error:error) }
     }
     @discardableResult private func persist() -> Bool {
-        do { try JSONEncoder().encode(batches).write(to:file,options:.atomic); return true }
+        do { try index.save(batches); return true }
         catch { EventLog.shared.write(.download,"Ошибка записи очереди",error:error); return false }
     }
     func waiting(_ owner:Int,_ slug:String) -> Set<Int> {
@@ -67,15 +85,39 @@ struct DownloadBatch:Codable,Identifiable {
         EventLog.shared.write(.download,"Добавлено глав",code:fresh.count)
         wake(api)
     }
-    func retry(_ id:UUID) {
-        guard !Privacy.isOn,let index = batches.firstIndex(where:{$0.id == id}) else { return }
+    func retry(_ id:UUID,_ api:Service) async {
+        guard !Privacy.isOn,Shelf.shared.restored,
+              let job = batches.first(where:{$0.id == id && $0.owner == api.owner}),
+              recovering.insert(id).inserted else { return }
+        defer { recovering.remove(id) }
         EventLog.shared.write(.download,"Повтор загрузки")
-        let saved = batches[index].failed
-        batches[index].failed = []
-        batches[index].pending.append(contentsOf:saved)
-        batches[index].message = nil
-        persist()
-        wake()
+        var catalogue:[Edition] = []
+        if !job.missing(Shelf.shared.items).isEmpty {
+            do {
+                let response = try await api.request("/manga/\(job.book.id)/chapters",auth:api.user != nil,wifiOnly:DownloadPolicy.wifiOnly)
+                guard let rows = Edition.unpack(response["data"]) else { throw Problem("Не удалось прочитать оглавление.") }
+                catalogue = Edition.parse(rows)
+                guard !catalogue.isEmpty else { throw Problem("Оглавление пусто. Повторите позже.") }
+            } catch {
+                if api.owner == job.owner,!Privacy.isOn { api.issue = api.explain(error) }
+                return
+            }
+        }
+        guard !Task.isCancelled,api.owner == job.owner,!Privacy.isOn,
+              let i = batches.firstIndex(where:{$0.id == id}) else { return }
+        let before = batches[i]
+        let unavailable = batches[i].requeue(Shelf.shared.items,from:catalogue)
+        if !unavailable.isEmpty {
+            api.issue = "Некоторых переводов больше нет в оглавлении. Выберите другой перевод для скачивания."
+        }
+        if batches[i].ids.isEmpty { batches.remove(at:i) }
+        guard persist() else {
+            if let j = batches.firstIndex(where:{$0.id == id}) { batches[j] = before }
+            else { batches.insert(before,at:i) }
+            api.issue = "Не удалось записать очередь."
+            return
+        }
+        wake(api)
     }
     func cancel(_ id:UUID,owner:Int) {
         guard let job = batches.first(where:{$0.id == id && $0.owner == owner}) else { return }
@@ -223,9 +265,12 @@ struct QueueStatus:View {
                             Text(job.book.title).font(.headline).lineLimit(1)
                             Text("Готово \(p.done) из \(p.count) · \(p.percent)% · Ошибок \(p.failed)").font(.caption).foregroundStyle(.secondary)
                             if DownloadPolicy.wifiOnly && !shelf.wireless { Text("Ожидание Wi-Fi").font(.caption).foregroundStyle(.secondary) }
+                            else if shelf.restored && !job.missing(shelf.items).isEmpty { Text("Не все главы найдены на устройстве").font(.caption).foregroundStyle(.orange) }
                             else if let text = job.message { Text(text).font(.caption).foregroundStyle(.orange).lineLimit(2) }
                             HStack {
-                                if !job.failed.isEmpty { Button("Повторить") { queue.retry(job.id) }.disabled(incognito) }
+                                if !job.failed.isEmpty || !job.missing(shelf.items).isEmpty {
+                                    Button("Повторить") { Task { await queue.retry(job.id,api) } }.disabled(incognito || !shelf.restored)
+                                }
                                 else if !job.pending.isEmpty { Button("Продолжить") { queue.wake(api) }.disabled(incognito) }
                                 Spacer()
                                 Button("Остановить",role:.destructive) { removing = job.id }.tint(.red)
@@ -233,7 +278,7 @@ struct QueueStatus:View {
                         }.padding(.horizontal)
                     }
                 }.padding(.vertical,8)
-            }.frame(height:jobs.count == 1 && jobs.first?.message == nil ? 90 : 143).background(.thinMaterial)
+            }.frame(height:jobs.count == 1 && jobs.first?.message == nil && jobs.first?.missing(shelf.items).isEmpty == true ? 90 : 143).background(.thinMaterial)
             .alert("Остановить загрузку?",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),presenting:removing) { id in
                 Button("Отмена",role:.cancel) {}
                 Button("Остановить",role:.destructive) { queue.cancel(id,owner:api.owner) }

@@ -20,7 +20,7 @@ build/ConnectivityChecks
   sed -n '/^struct Visit:/,/^}/p' Progress.swift
   sed -n '/^struct Followed:/,/^}/p' Background.swift
 } > build/SyncTypes.swift
-xcrun --sdk macosx swiftc -parse-as-library -DSYNC_TESTS build/SyncTypes.swift ReaderData.swift ActivityData.swift SyncModel.swift -o build/SyncChecks
+xcrun --sdk macosx swiftc -parse-as-library -DSYNC_TESTS build/SyncTypes.swift ReaderData.swift ActivityData.swift SyncModel.swift LocalRecords.swift -o build/SyncChecks
 build/SyncChecks
 cp ProgressProject.pbxproj build/Progress.xcodeproj/project.pbxproj
 xcrun --sdk macosx swiftc -parse-as-library -DLOG_TESTS EventLog.swift -o build/LogChecks
@@ -44,6 +44,19 @@ xcrun --sdk macosx swiftc -parse-as-library -DACTIVITY_TESTS ActivityData.swift 
 build/ActivityChecks
 xcrun --sdk macosx swiftc -parse-as-library -DOCR_TESTS CreditOCR.swift ReaderData.swift -o build/CreditChecks
 build/CreditChecks
+# Isolated regression probes on the macOS runner. Never shipped in the iOS target.
+sed '/^#if SYNC_TESTS/,$d' SyncModel.swift > build/ProbeSync.swift
+sed '/^#if BATCH_TESTS/,$d' BatchProgress.swift > build/ProbeBatch.swift
+sed '/^#if SWIPE_TESTS/,$d' SwipeTrace.swift > build/ProbeTrace.swift
+{
+  echo 'import SwiftUI'
+  sed -n '/^struct Chapter {/,/^}/p' MangaLib.swift
+  sed -n '/^struct SavedChapter:/,/^}/p' Background.swift
+  sed -n '/^struct DownloadBatch:/,/^}/p' Downloads.swift
+  sed -n '/^@MainActor final class ProgressWriter/,$p' Progress.swift
+} > build/ProbeTypes.swift
+xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" -parse-as-library -DSYNC_TESTS build/SyncTypes.swift ReaderData.swift ActivityData.swift -DREGRESSION_TESTS LocalRecords.swift build/Probe*.swift RegressionChecks.swift -o build/RegressionProbes
+build/RegressionProbes
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 ios=(xcrun --sdk iphoneos swiftc -sdk "$sdk" -swift-version 5 -parse-as-library -target arm64-apple-ios18.0 -O)
 "${ios[@]}" *.swift -o "$app/MangaLib"
@@ -58,7 +71,7 @@ cat > "$app/Info.plist" <<EOF
 <key>CFBundleName</key><string>MangaLib</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.9.10</string>
+<key>CFBundleShortVersionString</key><string>0.9.11</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
@@ -121,7 +134,7 @@ cat > build/Progress.plist <<EOF
 <key>CFBundleName</key><string>MangaLibProgress</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp.Progress</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleShortVersionString</key><string>0.9.10</string>
+<key>CFBundleShortVersionString</key><string>0.9.11</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 <key>MinimumOSVersion</key><string>18.0</string>

@@ -1,5 +1,11 @@
 import Foundation
 
+struct CloudConflict:Error {
+    static func check(_ actual:Data?,against expected:Data?) throws {
+        if actual != expected { throw CloudConflict() }
+    }
+}
+
 enum StatsSchedule {
     static let period:TimeInterval = 24 * 3600
     static func due(last:Double,now:Double) -> Bool {
@@ -17,8 +23,29 @@ struct CloudSnapshot:Codable,Equatable {
     var pins:Set<String>
     var watches:[Followed]
     var stats:ReadingArchive
-    static let limits = ["accent":7,"theme":2,"searchColumns":3,"chapterStyle":2,"reader.mode":2,"library.sort":3,"library.filter":4]
-    static let switches = ["searchList","library.rows","noAdvance","hideCredits","reader.noPrefetch","manualOnly","hideIsland","downloads.wifi","downloads.serial","downloads.foreground","downloads.compress"]
+    // Optional fields keep v1 backups readable in both directions. Missing
+    // entries alone are never evidence of deletion by another device.
+    var removedHistory:[String:Date]? = nil
+    var pinVersions:[String:Int]? = nil
+    var followVersions:[String:Int]? = nil
+    var readerOptions:[String:Int]? = nil
+    static let readerKeys:Set<String> = ["reader.background","reader.gap","reader.chapterArrows",
+        "reader.noBackSwipe","reader.tapEdges","reader.counter","reader.awake","reader.startHidden"]
+    static let limits = ["accent":7,"theme":2,"searchColumns":3,"chapterStyle":2,"reader.mode":2,"reader.background":3,"reader.gap":16,"library.sort":3,"library.filter":4]
+    static let switches = ["searchList","library.rows","noAdvance","hideCredits","reader.noPrefetch","reader.noBackSwipe","reader.chapterArrows","reader.tapEdges","reader.counter","reader.awake","reader.startHidden","manualOnly","hideIsland","downloads.wifi","downloads.serial","downloads.foreground","downloads.compress"]
+    static func legal(_ key:String,_ value:Int) -> Bool {
+        if key == "reader.gap" { return [0,4,8,16].contains(value) }
+        guard let limit = limits[key] ?? (switches.contains(key) ? 1 : nil) else { return false }
+        return (0...limit).contains(value) && (key != "searchColumns" || value >= 2)
+    }
+    static func options(_ defaults:UserDefaults) -> [String:Int] {
+        var result = [String:Int]()
+        for k in readerKeys {
+            let raw = defaults.integer(forKey:k)
+            result[k] = legal(k,raw) ? raw : 0
+        }
+        return result
+    }
     static func placeKey(_ uid:Int,_ id:String) -> String { "place.\(uid)."+id }
     static func pinKey(_ uid:Int) -> String { "library.pins.\(uid)" }
     static func decode(_ data:Data,owner:Int,origin:String) throws -> Self {
@@ -29,10 +56,12 @@ struct CloudSnapshot:Codable,Equatable {
                 !book.id.contains("#") && (book.cover == nil || book.cover?.scheme == "https")
         }
         guard v.schema == 1,v.owner == owner,v.history.count <= 150,v.watches.count <= 20000,
-              v.values.allSatisfy({ key,value in
-                guard let limit = limits[key] ?? (switches.contains(key) ? 1 : nil) else { return false }
-                return (0...limit).contains(value) && (key != "searchColumns" || value >= 2)
+              v.values.allSatisfy({ !readerKeys.contains($0.key) && legal($0.key,$0.value) }),
+              (v.readerOptions ?? [:]).allSatisfy({ readerKeys.contains($0.key) && legal($0.key,$0.value) }),
+              [v.pinVersions,v.followVersions].allSatisfy({ versions in
+                  (versions ?? [:]).allSatisfy { !$0.key.isEmpty && (1...1_000_000_000).contains($0.value) }
               }),
+              (v.removedHistory ?? [:]).allSatisfy({ !$0.key.isEmpty && $0.value.timeIntervalSince1970.isFinite }),
               Set(v.history.map(\.id)).count == v.history.count,Set(v.watches.map(\.id)).count == v.watches.count,
               v.watches.allSatisfy({ $0.owner == owner && valid($0.book) && (0...1_000_000).contains($0.count) }),
               v.history.allSatisfy({ visit in
@@ -44,11 +73,11 @@ struct CloudSnapshot:Codable,Equatable {
         return v
     }
     #if !SYNC_TESTS
-    @MainActor static func capture(_ uid:Int,origin:String,reset:UUID?) -> Self {
+    @MainActor static func capture(_ uid:Int,origin:String,base:Self?) -> Self {
         let d = UserDefaults.standard
         var values = ["accent":3,"theme":0,"searchColumns":3,"chapterStyle":0,"reader.mode":0,"library.sort":0,"library.filter":0]
-        for k in limits.keys where d.object(forKey:k) != nil { values[k] = d.integer(forKey:k) }
-        for k in switches { values[k] = d.bool(forKey:k) ? 1 : 0 }
+        for k in limits.keys where !readerKeys.contains(k) && d.object(forKey:k) != nil { values[k] = d.integer(forKey:k) }
+        for k in switches where !readerKeys.contains(k) { values[k] = d.bool(forKey:k) ? 1 : 0 }
         let history = Visit.list(uid)
         var spots = [String:Spot]()
         for v in history {
@@ -56,27 +85,59 @@ struct CloudSnapshot:Codable,Equatable {
             if let p = Spot.read(key),p.item == v.edition.id,p.page == v.page { spots[v.id] = p }
         }
         let watches = Following.shared.entries.filter{$0.owner == uid}.sorted{$0.id < $1.id}
-        return Self(owner:uid,reset:reset,values:values,history:history,places:spots,
+        let removed = Visit.cuts(uid)
+        return Self(owner:uid,reset:base?.reset,values:values,history:history,places:spots,
                     pins:Set(d.stringArray(forKey:pinKey(uid)) ?? []),watches:watches,
-                    stats:ReadingArchive(owner:uid,data:ReadingMeter.read(uid),origin:origin))
+                    stats:ReadingArchive(owner:uid,data:ReadingMeter.read(uid),origin:origin),
+                    removedHistory:removed.isEmpty ? nil : removed,pinVersions:base?.pinVersions,
+                    followVersions:base?.followVersions,readerOptions:options(d))
     }
     #endif
+    // Advance a per-title generation only on an actual local change relative to
+    // the last applied snapshot. Equal generations prefer presence over absence.
+    private static func membership(_ local:Set<String>,_ remote:Set<String>,_ before:Set<String>,
+                                   _ current:[String:Int]?,_ incoming:[String:Int]?,_ previous:[String:Int]?)
+        -> (Set<String>,[String:Int]?) {
+        var generations = (previous ?? [:]).merging(current ?? [:],uniquingKeysWith:max)
+        for id in before.symmetricDifference(local) {
+            let old = previous?[id] ?? 0
+            generations[id] = max(generations[id] ?? 0,old+1)
+        }
+        let included = local.union(remote).filter { id in
+            let l = generations[id] ?? 0, r = incoming?[id] ?? 0
+            if l == r { return true }
+            return l > r ? local.contains(id) : remote.contains(id)
+        }
+        generations.merge(incoming ?? [:],uniquingKeysWith:max)
+        return (included,generations.isEmpty ? nil : generations)
+    }
     func combined(with other:Self,base:Self?,origin:String) throws -> Self {
         if let base,other.reset != base.reset { return other }
         var result = self
         result.reset = other.reset
         for (k,v) in other.values where base == nil || values[k] == base?.values[k] { result.values[k] = v }
-        result.pins = pins.union(other.pins).subtracting((base?.pins ?? []).subtracting(pins.intersection(other.pins)))
-        let oldWatches = Set((base?.watches ?? []).map(\.id))
+        var prefs = readerOptions ?? [:]
+        for (k,v) in other.readerOptions ?? [:] {
+            if base == nil || prefs[k] == base?.readerOptions?[k] ||
+                (base?.readerOptions?[k] == nil && (prefs[k] ?? 0) == 0) {
+                prefs[k] = v
+            }
+        }
+        result.readerOptions = prefs.isEmpty ? nil : prefs
+        (result.pins,result.pinVersions) = Self.membership(pins,other.pins,base?.pins ?? [],
+            pinVersions,other.pinVersions,base?.pinVersions)
+        let (following,generations) = Self.membership(Set(watches.map(\.id)),Set(other.watches.map(\.id)),
+            Set((base?.watches ?? []).map(\.id)),followVersions,other.followVersions,base?.followVersions)
+        result.followVersions = generations
         var joined = [String:Followed]()
-        for w in watches where !oldWatches.contains(w.id) || other.watches.contains(where:{$0.id == w.id}) { joined[w.id] = w }
-        for w in other.watches {
-            if let local = joined[w.id] {
-                if w.last > local.last || (w.last == local.last && w.count < local.count) { joined[w.id] = w }
-            } else if !oldWatches.contains(w.id) { joined[w.id] = w }
+        for w in watches + other.watches where following.contains(w.id) {
+            if let local = joined[w.id], local.last > w.last || (local.last == w.last && local.count <= w.count) { continue }
+            joined[w.id] = w
         }
         result.watches = joined.values.sorted{$0.id < $1.id}
-        let before = Dictionary((base?.history ?? []).map{($0.id,$0.date)},uniquingKeysWith:max)
+        var cuts = (base?.removedHistory ?? [:]).merging(removedHistory ?? [:],uniquingKeysWith:max)
+        cuts.merge(other.removedHistory ?? [:],uniquingKeysWith:max)
+        result.removedHistory = cuts.isEmpty ? nil : cuts
         let local = Dictionary(history.map{($0.id,$0)},uniquingKeysWith:{a,_ in a})
         let remote = Dictionary(other.history.map{($0.id,$0)},uniquingKeysWith:{a,_ in a})
         var union = [Visit]()
@@ -85,7 +146,7 @@ struct CloudSnapshot:Codable,Equatable {
             let left = local[id], right = remote[id]
             let useLocal = (left?.date ?? .distantPast) > (right?.date ?? .distantPast)
             guard let newest = useLocal ? left : right else { continue }
-            if (left == nil || right == nil), let old = before[id], newest.date <= old { continue }
+            if let removed = cuts[id], newest.date <= removed { continue }
             union.append(newest)
             spots[id] = useLocal ? places[id] : other.places[id]
         }
@@ -103,12 +164,13 @@ struct CloudSnapshot:Codable,Equatable {
         }
         if replace {
             OfflineSync.shared.forget(owner)
-            Visit.erase(owner)
+            Visit.erase(owner,explicit:false)
         } else {
             for visit in local.history where !history.contains(where:{$0.id == visit.id}) {
-                Visit.erase(owner,book:visit.id)
+                Visit.erase(owner,book:visit.id,explicit:false)
             }
         }
+        Visit.recordCuts(removedHistory ?? [:],owner)
         Visit.save(owner,history)
         for v in history {
             (places[v.id] ?? Spot(v.edition.id,v.page)).write(Self.placeKey(owner,v.id))
@@ -117,7 +179,9 @@ struct CloudSnapshot:Codable,Equatable {
         if watches != local.watches {
             Following.shared.entries = Following.shared.entries.filter{$0.owner != owner} + watches
         }
-        for (k,v) in values where local.values[k] != v {
+        let settings = values.merging(readerOptions ?? [:],uniquingKeysWith:{ _,new in new })
+        let oldSettings = local.values.merging(local.readerOptions ?? [:],uniquingKeysWith:{ _,new in new })
+        for (k,v) in settings where oldSettings[k] != v {
             if Self.switches.contains(k) { d.set(v == 1,forKey:k) }
             else if Self.limits[k] != nil { d.set(v,forKey:k) }
         }
