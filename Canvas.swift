@@ -275,7 +275,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     private var rendered:ClosedRange<Int>?
     private var layingOut = false
     private var animatingTap = false
-    private var horizontalDrag:HorizontalDrag?
+    private var horizontalDrag:HorizontalTracking?
     private var panBaseline:CGFloat = 0
     private let stage = UIView()
     private var settling = false
@@ -294,7 +294,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     private func startSampling() {
         guard displayLink == nil,let screen = window?.windowScene?.screen else { return }
         let hz = Float(screen.maximumFramesPerSecond)
-        guard (model.measure && !Privacy.isOn) || (hz > 60 && (vertical || horizontalDrag != nil)) else { return }
+        guard !vertical || (model.measure && !Privacy.isOn) || hz > 60 else { return }
         gaps = ScrollGaps()
         let link = CADisplayLink(target:self,selector:#selector(sample(_:)))
         if hz > 60 {
@@ -304,6 +304,11 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         link.add(to:.main,forMode:.common)
     }
     @objc private func sample(_ link:CADisplayLink) {
+        // At most one transform per refresh. Leave all page views in place
+        // until the compositor has finished the turn.
+        if let position = horizontalDrag?.frame(at:link.timestamp,interval:link.targetTimestamp-link.timestamp) {
+            moveStage(to:position)
+        }
         guard model.measure else { return }
         if !vertical,let lane,!lane.cells.isEmpty {
             let x = displayedX
@@ -421,6 +426,11 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         }
         return stage.bounds.minX - stage.transform.tx
     }
+    private func moveStage(to x:CGFloat) {
+        let dx = stage.bounds.minX-x
+        guard stage.transform.tx != dx else { return }
+        stage.transform = CGAffineTransform(translationX:dx,y:0)
+    }
     private func placeStage(_ x:CGFloat) {
         stage.transform = .identity
         stage.bounds = CGRect(origin:CGPoint(x:x,y:0),size:bounds.size)
@@ -457,29 +467,35 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
             // The model layer may already be a whole page ahead. Always pick
             // up at the position that the render server is actually showing.
             let origin = displayedX
+            panBaseline = settling ? shift.x : 0
             if settling {
                 UIView.performWithoutAnimation {
                     cancelTurn()
                     placeStage(origin)
                 }
             }
-            horizontalDrag = HorizontalDrag(start:origin,width:bounds.width,count:lane.cells.count)
-            panBaseline = shift.x
+            let drag = HorizontalDrag(start:origin,width:bounds.width,count:lane.cells.count)
+            horizontalDrag = HorizontalTracking(drag,time:CACurrentMediaTime())
             prepareTurn(lane,at:origin)
             startSampling()
+            fallthrough
         case .changed:
-            guard let drag = horizontalDrag else { return }
-            let x = drag.position(translation:shift.x-panBaseline)
-            stage.transform = CGAffineTransform(translationX:stage.bounds.minX-x,y:0)
+            horizontalDrag?.update(translation:shift.x-panBaseline,velocity:-speed.x,at:CACurrentMediaTime())
+            if displayLink == nil,let tracking = horizontalDrag { moveStage(to:tracking.position) }
         case .ended,.cancelled,.failed:
             if downIntent {
                 downIntent = false
                 if pan.state == .ended,!moving,shift.y > max(50,abs(shift.x)*1.5) { backSwipe() }
                 return
             }
-            guard let drag = horizontalDrag else { return }
-            let velocity = pan.state == .ended ? -speed.x : 0
-            let x = drag.destination(x:displayedX,velocity:velocity,cancelled:pan.state != .ended)
+            guard var tracking = horizontalDrag else { return }
+            let now = CACurrentMediaTime()
+            let ended = pan.state == .ended
+            if ended { tracking.update(translation:shift.x-panBaseline,velocity:-speed.x,at:now) }
+            let velocity = ended ? tracking.release(velocity:-speed.x,at:now) : 0
+            let x = tracking.drag.destination(x:tracking.position,velocity:velocity,cancelled:!ended)
+            // Use the last input for the decision, but start the animation
+            // from the drawn position, with no jump to an unseen final sample.
             horizontalDrag = nil
             slide(to:x,velocity:velocity)
         default: break
@@ -490,7 +506,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         let start = displayedX
         turnSerial &+= 1
         let ticket = turnSerial
-        if model.measure { startSampling() } else { stopSampling() }
+        startSampling()
         guard abs(x-start) > 0.5,!UIAccessibility.isReduceMotionEnabled,window != nil else {
             cancelTurn()
             placeStage(x)
@@ -499,30 +515,31 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         }
         let motion = HorizontalGlide(from:start,to:x,velocity:velocity,width:bounds.width)
         let animation = CABasicAnimation(keyPath:"transform.translation.x")
-        animation.fromValue = motion.translation
-        animation.toValue = 0.0
+        animation.fromValue = stage.bounds.minX-start
+        animation.toValue = stage.bounds.minX-x
+        animation.beginTime = stage.layer.convertTime(CACurrentMediaTime(),from:nil)
         animation.duration = motion.duration
         animation.timingFunction = CAMediaTimingFunction(controlPoints:1.0/3.0,motion.controlY,2.0/3.0,1)
         if let hz = window?.windowScene?.screen.maximumFramesPerSecond,hz > 60 {
             animation.preferredFrameRateRange = CAFrameRateRange(minimum:60,maximum:Float(hz),preferred:Float(hz))
         }
         settling = true
-        // Rebase the local bounds and install the inverse displacement in the
-        // same commit. Core Animation completes the swipe even on busy frames.
+        // Continue the very same transform. Changing bounds or recycling a
+        // neighbour on this frame can make the finger-to-glide handoff hitch.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         CATransaction.setCompletionBlock { [weak self] in
             DispatchQueue.main.async {
                 guard let self,!self.closed,self.turnSerial == ticket else { return }
+                UIView.performWithoutAnimation { self.placeStage(x) }
                 self.settling = false
                 self.settle()
             }
         }
-        placeStage(x)
+        moveStage(to:x)
         stage.layer.add(animation,forKey:"pageTurn")
         CATransaction.commit()
         if let lane,!lane.cells.isEmpty {
-            prepareTurn(lane,at:x)
             if case let .boundary(info) = lane.cells[lane.index(x+bounds.width/2)].content {
                 requestIfNeeded(info)
             }

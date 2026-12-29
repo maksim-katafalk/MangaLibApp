@@ -5,12 +5,26 @@ import Foundation
 struct IslandBadge:Codable,Hashable {
     let bundleName:String
     let revision:Int
-    static let keys = ["Icon","Noir","Paper","Ember","Sun","Classic"]
+    typealias Palette = (name:String,label:String,rgb:UInt32,background:UInt32,trim:UInt32)
+    static let palettes:[Palette] = [
+        ("Icon","MangaLib",0xffffff,0x20232a,0xff8c00),
+        ("Noir","Белая на чёрном",0xffffff,0,0xffffff),
+        ("Paper","Чёрная на белом",0,0xffffff,0),
+        ("Ember","Оранжевая на чёрном",0xff9000,0,0xff9000),
+        ("Sun","Чёрная на оранжевом",0,0xff9200,0),
+        ("Classic","Классическая",0xf3f5f4,0x101214,0x65e7bd)
+    ]
+    static let keys = palettes.map { $0.name }
+    var palette:Palette {
+        let logical = Self.identify(bundleName)
+        return Self.palettes.first { $0.name == logical } ?? Self.palettes[0]
+    }
     static func identify(_ value:String?) -> String? {
         var name = ((value ?? "") as NSString).lastPathComponent.lowercased()
-        for suffix in [".png","~ipad","~iphone","@3x","@2x","~ipad","~iphone","60x60","83.5","76","60"] where name.hasSuffix(suffix) {
+        for suffix in [".png","~ipad","~iphone","@3x","@2x","~ipad","~iphone","60x60","40x40","29x29","20x20","83.5","76","60","40","29","20"] where name.hasSuffix(suffix) {
             name.removeLast(suffix.count)
         }
+        if name == "appicon" { return "Icon" }
         if name == "monodark" { return "Noir" }
         return keys.first { $0.lowercased() == name }
     }
@@ -22,7 +36,6 @@ struct IslandBadge:Codable,Hashable {
         self.bundleName = logical == "Noir" ? "MonoDark" : logical
         self.revision = revision
     }
-    var resource:String { "Island-" + bundleName }
 }
 
 #if !ICON_BUILD
@@ -54,15 +67,49 @@ struct DownloadActivity:ActivityAttributes {
 }
 #if WIDGET
 import WidgetKit
+// Live Activities are rendered out of process. Use only native shapes and
+// the palette in the activity state, without looking up an app or widget PNG.
 private struct Brand:View {
     let size:CGFloat
     let badge:IslandBadge
+    private func ink(_ rgb:UInt32) -> Color {
+        Color(.sRGB,red:Double(rgb >> 16)/255,green:Double((rgb >> 8) & 255)/255,
+              blue:Double(rgb & 255)/255,opacity:1)
+    }
+    // Paths in the same 180-point coordinate system as the original artwork.
+    private func polygon(_ points:[(CGFloat,CGFloat)],radius:CGFloat = 0) -> Path {
+        let p = points.map { CGPoint(x:$0.0*size/180,y:$0.1*size/180) }
+        var path = Path()
+        guard let first = p.first,let last = p.last else { return path }
+        path.move(to:CGPoint(x:(first.x+last.x)/2,y:(first.y+last.y)/2))
+        for i in p.indices {
+            if radius == 0 { path.addLine(to:p[i]) }
+            else {
+                path.addArc(tangent1End:p[i],tangent2End:p[(i+1)%p.count],radius:radius*size/180)
+            }
+        }
+        path.closeSubpath()
+        return path
+    }
     var body:some View {
-        Image(badge.resource,bundle:.main)
-            .renderingMode(.original).resizable().scaledToFit()
-            .frame(width:size,height:size)
-            .clipShape(RoundedRectangle(cornerRadius:size*0.22,style:.continuous))
-            .id(badge).transition(.identity).accessibilityHidden(true)
+        let colors = badge.palette
+        ZStack {
+            ink(colors.background)
+            if colors.name == "Classic" {
+                polygon([(32,46),(90,94),(148,46),(148,134),(129,142),(129,86),
+                         (90,118),(51,86),(51,142),(32,134)]).fill(ink(colors.rgb))
+                polygon([(78,34),(102,34),(102,64),(90,74),(78,64)]).fill(ink(colors.trim))
+            } else {
+                polygon([(25,25),(77,25),(77,41),(41,41),(41,77),(25,77)],radius:2.5).fill(ink(colors.trim))
+                polygon([(155,155),(103,155),(103,139),(139,139),(139,103),(155,103)],radius:2.5).fill(ink(colors.trim))
+                polygon([(56,55),(72,55),(90,88),(108,55),(124,55),(124,124),
+                         (107,124),(107,84),(95,107),(85,107),(73,84),(73,124),(56,124)],
+                        radius:2).fill(ink(colors.rgb))
+            }
+        }
+        .frame(width:size,height:size)
+        .clipShape(RoundedRectangle(cornerRadius:size*0.22,style:.continuous))
+        .accessibilityHidden(true)
     }
 }
 private struct ProgressRing:View {

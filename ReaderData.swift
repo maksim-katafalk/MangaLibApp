@@ -409,6 +409,37 @@ enum ReaderEdges {
                 }
             }
         }
+        for sign:CGFloat in [-1,1] {
+            for hz in [60.0,90.0,120.0] {
+                let dt = 1/hz
+                let pan = HorizontalDrag(start:800,width:400,count:5)
+                var tracking = HorizontalTracking(pan,time:0)
+                var last:CGFloat = 800
+                for frame in 1...8 {
+                    let t = Double(frame)*dt
+                    let shift = CGFloat(t)*900*sign
+                    tracking.update(translation:-shift,velocity:900*sign,at:t)
+                    let shown = tracking.frame(at:t+dt*0.25,interval:dt)
+                    precondition(abs(shown-(800+shift)) <= 6.001 && (shown-last)*sign > 0)
+                    last = shown
+                }
+                let end = 8*dt
+                let held = tracking.frame(at:end+dt,interval:dt)
+                precondition(tracking.frame(at:end+dt*5,interval:dt) == held)
+                precondition(tracking.release(velocity:0,at:end+0.009)*sign > 850)
+                precondition(tracking.release(velocity:900*sign,at:end+0.055) == 0)
+                let back = tracking.position-24*sign
+                tracking.update(translation:800-back,velocity:-1150*sign,at:end+0.07)
+                precondition(tracking.frame(at:end+0.07,interval:dt) == back)
+                precondition(tracking.release(velocity:0,at:end+0.071)*sign < 0)
+                // The last translation can cross the turn threshold on lift.
+                var lift = HorizontalTracking(pan,time:0)
+                lift.update(translation:-121*sign,velocity:0,at:0.3)
+                lift.update(translation:-133*sign,velocity:0,at:0.4)
+                precondition(pan.destination(x:lift.position,velocity:0,cancelled:false) == 800+400*sign)
+            }
+        }
+        print("Horizontal input sampling, release, pause and reversal checks passed")
         let one = HorizontalDrag(start:0,width:390,count:1)
         precondition(one.position(translation:400) == 0 && one.position(translation:-400) == 0)
         print("Horizontal drag, flick, cancellation, interruption, reversal and 60/90/120 Hz trajectory checks passed")
@@ -725,6 +756,62 @@ struct HorizontalDrag {
         let projected = offset + min(0.44,max(-0.44,speed*0.16))
         if abs(projected) < 0.32 { return anchor }
         return clamp(anchor+(projected > 0 ? width : -width))
+    }
+}
+
+// Keep gesture input separate from presentation. UIKit can deliver multiple
+// updates in one refresh, or no final velocity when a finger lifts.
+struct HorizontalTracking {
+    let drag:HorizontalDrag
+    private(set) var position:CGFloat
+    private var time:TimeInterval
+    private var speed:CGFloat = 0
+    private var lastDelta:CGFloat = 0
+    private var shown:CGFloat
+    init(_ drag:HorizontalDrag,time:TimeInterval) {
+        self.drag = drag
+        self.position = drag.start
+        self.shown = drag.start
+        self.time = time
+    }
+    mutating func update(translation:CGFloat,velocity:CGFloat,at now:TimeInterval) {
+        let next = drag.position(translation:translation)
+        let dx = next-position
+        guard abs(dx) > 0.001 else { return }
+        let dt = now-time
+        let reversed = dx*lastDelta < 0
+        let value:CGFloat
+        if velocity*dx > 0 {
+            value = velocity
+        } else if dt >= 0.003 && dt <= 0.04 {
+            value = dx/CGFloat(dt)
+        } else { value = 0 }
+        // Do not carry momentum from a pause or the previous direction.
+        let bounded = min(12*drag.width,max(-12*drag.width,value))
+        if reversed || dt > 0.04 || speed == 0 { speed = bounded }
+        else { speed += (bounded-speed)*0.65 }
+        lastDelta = dx
+        position = next
+        time = now
+    }
+    // Fill a gap between input samples at high refresh rates. Limit prediction
+    // to half a sample and never recoil at the end of a stationary hold.
+    mutating func frame(at now:TimeInterval,interval:TimeInterval) -> CGFloat {
+        let age = max(0,now-time)
+        let lead = min(age,0.008,max(0,interval))
+        let maxLead = min(6,abs(lastDelta)*0.5)
+        let extra = min(maxLead,max(-maxLead,speed*CGFloat(lead)))
+        let proposed = drag.clamp(position+extra)
+        shown = lastDelta > 0 ? max(shown,proposed) : min(shown,proposed)
+        return shown
+    }
+    func release(velocity:CGFloat,at now:TimeInterval) -> CGFloat {
+        let age = max(0,now-time)
+        guard age < 0.05 else { return 0 }
+        let remaining = CGFloat(min(1,(0.05-age)/0.03))
+        // A zero velocity on the final UIKit event shouldn't insert a stop.
+        if velocity*speed <= 0 { return speed*remaining }
+        return (0.65*speed + 0.35*min(12*drag.width,max(-12*drag.width,velocity)))*remaining
     }
 }
 

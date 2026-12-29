@@ -1,10 +1,6 @@
 import Foundation
 
-private let palettes:[(name:String,label:String,rgb:UInt32,background:UInt32)] = [
-    ("Icon","MangaLib",0,0), ("Noir","Белая на чёрном",0xffffff,0),
-    ("Paper","Чёрная на белом",0,0xffffff), ("Ember","Оранжевая на чёрном",0xff9000,0),
-    ("Sun","Чёрная на оранжевом",0x000000,0xff9200), ("Classic","Классическая",0,0)
-]
+private let palettes = IslandBadge.palettes
 
 #if ICON_BUILD
 import CoreGraphics
@@ -12,14 +8,18 @@ import ImageIO
 
 @main enum GenerateAppIcons {
     static func main() throws {
-        precondition(palettes.map{$0.name} == IslandBadge.keys)
+        precondition(Set(IslandBadge.keys).count == 6)
         for option in palettes {
             let badge = IslandBadge(key:option.name,revision:17)
             let data = try JSONEncoder().encode(badge)
             let restored = try JSONDecoder().decode(IslandBadge.self,from:data)
             precondition(restored == badge && restored != IslandBadge(key:option.name))
             precondition(IslandBadge.identify(restored.bundleName) == option.name)
-            precondition(badge.resource == "Island-" + (option.name == "Noir" ? "MonoDark" : option.name))
+            precondition(restored.palette.name == option.name)
+            precondition(restored.palette.rgb != option.background && restored.palette.trim != option.background)
+            for size in ["20","29","40","60","76","83.5"] {
+                precondition(IslandBadge.identify(restored.bundleName+size+"@2x.png") == option.name)
+            }
             precondition(IslandBadge.resolve(saved:option.name,reported:nil) == option.name)
             precondition(IslandBadge.resolve(saved:option.name,reported:"Paper") == option.name)
         }
@@ -27,11 +27,18 @@ import ImageIO
         precondition(IslandBadge.resolve(saved:nil,reported:"Ember60x60") == "Ember")
         precondition(IslandBadge.resolve(saved:"missing",reported:"Sun76@2x~ipad.png") == "Sun")
         precondition(IslandBadge.resolve(saved:nil,reported:nil) == "Icon")
-        precondition(IslandBadge(key:"MonoDark").resource == "Island-MonoDark")
-        precondition(IslandBadge(key:"Noir").resource == "Island-MonoDark")
-        precondition(IslandBadge(key:"MonoDark60~iphone@3x.png").resource == "Island-MonoDark")
+        precondition(IslandBadge(key:"MonoDark").palette.name == "Noir")
+        precondition(IslandBadge(key:"Noir").palette.name == "Noir")
+        precondition(IslandBadge(key:"MonoDark60~iphone@3x.png").palette.name == "Noir")
+        precondition(IslandBadge(key:"missing").palette.name == "Icon")
+        precondition(IslandBadge(key:"MonoDark").palette.rgb == 0xffffff)
+        precondition(IslandBadge(key:"MonoDark").palette.background == 0)
         print("Icon selection, widget artwork identity and state round trips passed")
         let root = URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
+        let catalog = URL(fileURLWithPath:CommandLine.arguments[2],isDirectory:true)
+        try FileManager.default.createDirectory(at:catalog,withIntermediateDirectories:true)
+        let info:[String:Any] = ["author":"xcode","version":1]
+        try JSONSerialization.data(withJSONObject:["info":info]).write(to:catalog.appendingPathComponent("Contents.json"))
         func image(_ file:String) -> CGImage {
             let input = CGImageSourceCreateWithURL(URL(fileURLWithPath:file) as CFURL,nil)!
             return CGImageSourceCreateImageAtIndex(input,0,nil)!
@@ -64,12 +71,21 @@ import ImageIO
                 }
                 source = ctx.makeImage()!
             }
-            for (file,size) in [("60",60),("60@2x",120),("60@3x",180),("76",76),("76@2x",152),("83.5@2x",167)] {
+            let basename = IslandBadge(key:palette.name).bundleName
+            let catalogKey = basename == "Icon" ? "AppIcon" : basename
+            let set = catalog.appendingPathComponent(catalogKey+".appiconset",isDirectory:true)
+            try FileManager.default.createDirectory(at:set,withIntermediateDirectories:true)
+            // Ship both the system catalog and standalone variants. A re-signer
+            // may edit the catalog, but should not strand the smaller icon slots.
+            for (file,size) in [("20",20),("20@2x",40),("20@3x",60),
+                                ("29",29),("29@2x",58),("29@3x",87),
+                                ("40",40),("40@2x",80),("40@3x",120),
+                                ("60",60),("60@2x",120),("60@3x",180),
+                                ("76",76),("76@2x",152),("83.5@2x",167),("1024",1024)] {
                 let ctx = context(size)
                 ctx.interpolationQuality = .high
                 ctx.draw(source,in:CGRect(x:0,y:0,width:size,height:size))
-                let basename = IslandBadge(key:palette.name).bundleName
-                let url = root.appendingPathComponent(basename+file+".png")
+                let url = size == 1024 ? set.appendingPathComponent("Icon.png") : root.appendingPathComponent(basename+file+".png")
                 let out = CGImageDestinationCreateWithURL(url as CFURL,"public.png" as CFString,1,nil)!
                 CGImageDestinationAddImage(out,ctx.makeImage()!,nil)
                 precondition(CGImageDestinationFinalize(out))
@@ -77,18 +93,21 @@ import ImageIO
                     try Data(contentsOf:url).write(to:root.appendingPathComponent("Preview-"+palette.name+".png"))
                 }
             }
+            let icon = ["filename":"Icon.png","idiom":"universal","platform":"ios","size":"1024x1024"]
+            let contents:[String:Any] = ["images":[icon],"info":info]
+            try JSONSerialization.data(withJSONObject:contents).write(to:set.appendingPathComponent("Contents.json"))
         }
         let file = root.appendingPathComponent("Info.plist")
         var plist = try PropertyListSerialization.propertyList(from:Data(contentsOf:file),format:nil) as! [String:Any]
         for ipad in [true,false] {
             var variants = [String:Any]()
-            let sizes = ipad ? ["60","76","83.5"] : ["60"]
+            let sizes = (ipad ? ["60","76","83.5"] : ["60"]) + ["40","29","20"]
             for item in palettes.dropFirst() {
                 let basename = IslandBadge(key:item.name).bundleName
-                variants[basename] = ["CFBundleIconFiles":sizes.map{basename+$0}]
+                variants[basename] = ["CFBundleIconName":basename,"CFBundleIconFiles":sizes.map{basename+$0}] as [String:Any]
             }
             plist[ipad ? "CFBundleIcons~ipad" : "CFBundleIcons"] = [
-                "CFBundlePrimaryIcon":["CFBundleIconFiles":sizes.map{"Icon"+$0}],
+                "CFBundlePrimaryIcon":["CFBundleIconName":"AppIcon","CFBundleIconFiles":sizes.map{"Icon"+$0}] as [String:Any],
                 "CFBundleAlternateIcons":variants
             ] as [String:Any]
         }
