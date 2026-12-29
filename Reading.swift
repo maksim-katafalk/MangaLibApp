@@ -520,6 +520,10 @@ struct Reader:View {
     private var after:Edition? { noAdvance ? nil : chapters.last?.edition.neighbor(1,in:list) }
 
     @State private var spot = Spot(0,1)
+    // A reference without published changes keeps the in-flight bookmark
+    // available on background/close without refreshing the whole reader.
+    private final class ScrollCheckpoint { var position:Spot? }
+    @State private var checkpoint = ScrollCheckpoint()
     @State private var lastRead:Spot?
     @State private var ready = false
     @AppStorage("reader.background") private var paper = 0
@@ -566,7 +570,7 @@ struct Reader:View {
     }
     func persist() {
         writeback?.cancel()
-        guard !incognito, owner == api.owner, let p = lastRead, let e = edition, p.item == e.id else { return }
+        guard !incognito, owner == api.owner, let p = checkpoint.position ?? lastRead, let e = edition, p.item == e.id else { return }
         record(p,e)
         if offline { Task { await OfflineSync.shared.drain(api) } }
         else { writer.flush(api,book,$mark) }
@@ -575,6 +579,7 @@ struct Reader:View {
     // The meter has no published properties, so this cannot re-layout SwiftUI.
     func traversed(_ place:Spot) {
         guard alive,owner == api.owner,!incognito,phase == .active else { return }
+        checkpoint.position = place
         meter.observe(owner,book.id,place)
     }
     func change(_ place:Spot,_ loaded:Bool) {
@@ -585,7 +590,8 @@ struct Reader:View {
             // Never replace PageCanvas, issue a jump, or replay the black card.
             let backward = e.order < (edition?.order ?? e.order)
             writeback?.cancel()
-            if let p = lastRead,!incognito { p.write(key) }
+            if let p = checkpoint.position ?? lastRead,!incognito { p.write(key) }
+            checkpoint.position = nil
             returningToEnd = backward
             lastRead = nil
             draft = nil
@@ -612,6 +618,7 @@ struct Reader:View {
         spot = place
         guard loaded, !incognito, owner == api.owner else { return }
         if phase == .active { meter.observe(owner,book.id,place) }
+        checkpoint.position = nil
         let moved = lastRead?.page != place.page
         lastRead = place
         // A settled scroll can change only the offset within a long page.
@@ -661,6 +668,7 @@ struct Reader:View {
         meter.stop()
         persist()
         stream.reset()
+        checkpoint.position = nil
         startedReading = nil
         lastRead = nil
         offlineBaseline = nil

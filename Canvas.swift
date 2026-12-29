@@ -528,7 +528,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
             }
             return
         }
-        let changed = last?.item != spot.item || last?.leaf != spot.leaf || lastReady != ready ||
+        let changed = pendingSpot != nil || last?.item != spot.item || last?.leaf != spot.leaf || lastReady != ready ||
                       (!moving && abs((last?.fraction ?? 0)-spot.fraction) > 0.0001)
         pendingSpot = nil
         guard changed || reportEnd else { return }
