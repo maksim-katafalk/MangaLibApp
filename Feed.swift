@@ -92,15 +92,33 @@ extension TitleInfo {
         d.set(recent,forKey:"title.recentCards")
         d.set(data,forKey:"title.card."+id)
     }
-    @MainActor static func fetch(_ api:Service,_ book:Book) async -> TitleInfo? {
+    @MainActor static func fetch(_ api:Service,_ book:Book,forCard:Bool = false) async -> TitleInfo? {
         let ticket = api.network.revision
         guard api.network.accepts(ticket) else { return nil }
-        let fields = ["summary","authors","genres","rate","releaseDate","chap_count","background"]
         let persist = !Privacy.isOn
-        guard let response = try? await api.request("/manga/"+book.id,auth:false,fields:fields),
-              let data = response["data"] as? Object,!Task.isCancelled,api.network.accepts(ticket) else { return nil }
-        let info = TitleInfo(data)
-        if persist { info.save(book.id) }
+        let path = "/manga/"+book.id
+        let fields = ["summary","authors","genres","rate","releaseDate","chap_count","background"]
+        let previous = cached(book.id)
+        let response = try? await api.request(path,auth:false,fields:fields)
+        guard !Task.isCancelled,api.network.accepts(ticket) else { return nil }
+        var data = response?["data"] as? Object
+        if data?["id"] == nil { data = nil }
+        // Some titles omit fields in the public card. Keep the extra request
+        // limited to an open detail screen, never a row in the main feed.
+        var names = GenreNames.parse(data?["genres"])
+        if names.isEmpty,forCard {
+            let member = persist && !Privacy.isOn && api.user != nil
+            let fallback = try? await api.request(path,auth:member,fields:["genres"])
+            guard !Task.isCancelled,api.network.accepts(ticket) else { return nil }
+            if let row = fallback?["data"] as? Object,row["id"] != nil {
+                names = GenreNames.parse(row["genres"])
+                if data == nil && previous == nil { data = row }
+            }
+        }
+        if names.isEmpty { names = book.genreNames ?? GenreNames.parse(previous?.genres) }
+        guard var info = data.map({ TitleInfo($0) }) ?? previous else { return nil }
+        if !names.isEmpty { info.genres = names.joined(separator:" · ") }
+        if persist && !Privacy.isOn { info.save(book.id) }
         return info
     }
 }

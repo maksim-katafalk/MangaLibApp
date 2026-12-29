@@ -6,12 +6,34 @@ private let palettes:[(name:String,label:String,rgb:UInt32,background:UInt32)] =
     ("Sun","Чёрная на оранжевом",0x000000,0xff9200), ("Classic","Классическая",0,0)
 ]
 
+private enum IconSelection {
+    // The logical picker key can differ from the bundle key or a loose icon filename.
+    static func resolve(saved:String?,reported:String?) -> String {
+        if let saved,palettes.contains(where:{$0.name == saved}) { return saved }
+        var name = ((reported ?? "") as NSString).lastPathComponent
+        for suffix in [".png","~ipad","~iphone","@3x","@2x","60x60","83.5","76","60"] where name.hasSuffix(suffix) {
+            name.removeLast(suffix.count)
+        }
+        if name == "MonoDark" { return "Noir" }
+        return palettes.first(where:{$0.name == name})?.name ?? "Icon"
+    }
+}
+
 #if ICON_BUILD
 import CoreGraphics
 import ImageIO
 
 @main enum GenerateAppIcons {
     static func main() throws {
+        for option in palettes {
+            precondition(IconSelection.resolve(saved:option.name,reported:nil) == option.name)
+            precondition(IconSelection.resolve(saved:option.name,reported:"Paper") == option.name)
+        }
+        precondition(IconSelection.resolve(saved:nil,reported:"MonoDark60@3x.png") == "Noir")
+        precondition(IconSelection.resolve(saved:nil,reported:"Ember60x60") == "Ember")
+        precondition(IconSelection.resolve(saved:"missing",reported:"Sun76@2x~ipad.png") == "Sun")
+        precondition(IconSelection.resolve(saved:nil,reported:nil) == "Icon")
+        print("Icon selection and stale system state checks passed")
         let root = URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
         func image(_ file:String) -> CGImage {
             let input = CGImageSourceCreateWithURL(URL(fileURLWithPath:file) as CFURL,nil)!
@@ -80,10 +102,16 @@ import ImageIO
 #else
 import SwiftUI
 @MainActor enum ChosenIcon {
+    // Some signed installations continue reporting nil or the previous icon
+    // after a successful change. Never replace an acknowledged choice on activation.
+    private static let preference = "icon.confirmed.v2"
     static var name:String {
-        let current = UIApplication.shared.alternateIconName ?? ""
-        if current == "MonoDark" || current == "MonoDark60" { return "Noir" }
-        return palettes.first(where: { $0.name == current || $0.name+"60" == current || $0.name+"60x60" == current })?.name ?? "Icon"
+        IconSelection.resolve(saved:UserDefaults.standard.string(forKey:preference),
+                              reported:UIApplication.shared.alternateIconName)
+    }
+    static func confirm(_ key:String) {
+        UserDefaults.standard.set(key,forKey:preference)
+        IslandController.shared.iconChanged()
     }
 }
 struct IconPicker:View {
@@ -106,7 +134,10 @@ struct IconPicker:View {
         return UIApplication.shared.supportsAlternateIcons ? nil : "Для этой установки iOS не разрешает смену иконки."
     }
     func change(_ key:String) {
-        guard restriction == nil,(key != active || (key == "Noir" && UIApplication.shared.alternateIconName == "Noir")),!changing else { return }
+        guard restriction == nil,!changing else { return }
+        let system = UIApplication.shared.alternateIconName
+        // Allow reapplying a previously confirmed choice after re-signing.
+        if key == active && (key == "Icon" ? system == nil : system == (key == "Noir" ? "MonoDark" : key)) { return }
         let name = key == "Noir" ? "MonoDark" : key
         if key != "Icon" {
             let icons = Bundle.main.object(forInfoDictionaryKey:"CFBundleIcons") as? [String:Any]
@@ -129,9 +160,8 @@ struct IconPicker:View {
                     error = true
                     active = ChosenIcon.name
                 } else {
-                    // The system can refresh alternateIconName after the completion handler.
+                    ChosenIcon.confirm(key)
                     active = key
-                    IslandController.shared.iconChanged()
                     EventLog.shared.write(.app,"iOS приняла смену иконки")
                 }
             }

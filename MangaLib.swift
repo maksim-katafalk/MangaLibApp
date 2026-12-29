@@ -9,6 +9,7 @@ struct Book: Equatable,Identifiable, Codable {
     var kind:String?
     var score:String?
     var year:String?
+    var genreNames:[String]?
     init?(_ row: Object) {
         guard let m = row["media"] as? Object, let slug = m["slug_url"] as? String,
               !slug.isEmpty, !slug.contains("/"), !slug.contains("?"), !slug.contains("#") else { return nil }
@@ -18,6 +19,8 @@ struct Book: Equatable,Identifiable, Codable {
         state = (m["status"] as? Object)?["label"] as? String
         kind = (m["type"] as? Object)?["label"] as? String
         year = m["releaseDateString"] as? String
+        let names = GenreNames.parse(m["genres"])
+        genreNames = names.isEmpty ? nil : names
         if let value = (m["rating"] as? Object)?["averageFormated"] as? String,(Double(value) ?? 0) > 0 { score = value }
         let covers = m["cover"] as? Object
         let url = covers?["default"] as? String ?? covers?["thumbnail"] as? String ?? ""

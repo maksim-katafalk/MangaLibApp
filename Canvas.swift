@@ -275,7 +275,12 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     private var rendered:ClosedRange<Int>?
     private var layingOut = false
     private var animatingTap = false
-    private var moving:Bool { isDragging || isDecelerating || animatingTap }
+    private var horizontalDrag:HorizontalDrag?
+    private var glide:HorizontalGlide?
+    private var downIntent = false
+    private var moving:Bool {
+        vertical ? (isDragging || isDecelerating || animatingTap) : (horizontalDrag != nil || glide != nil)
+    }
     private var vertical:Bool { model.mode == 0 }
     private var closed = false
     // Time only active gestures, and only on request. Timestamp gaps measure
@@ -286,7 +291,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     private func startSampling() {
         guard displayLink == nil,let screen = window?.windowScene?.screen else { return }
         let hz = Float(screen.maximumFramesPerSecond)
-        guard (model.measure && !Privacy.isOn) || hz > 60 else { return }
+        guard !vertical || (model.measure && !Privacy.isOn) || hz > 60 else { return }
         gaps = ScrollGaps()
         let link = CADisplayLink(target:self,selector:#selector(sample(_:)))
         if hz > 60 {
@@ -297,6 +302,14 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     }
     @objc private func sample(_ link:CADisplayLink) {
         if model.measure { gaps.record(link.timestamp,waiting:waitingForPixels) }
+        guard let motion = glide else { return }
+        let now = link.targetTimestamp
+        let x = motion.position(now)
+        if contentOffset.x != x { contentOffset = CGPoint(x:x,y:0) }
+        if now >= motion.time+motion.duration {
+            glide = nil
+            settle()
+        }
     }
     private func stopSampling() {
         guard let link = displayLink else { return }
@@ -310,7 +323,10 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     }
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { stopSampling() }
+        if window == nil {
+            if !vertical && moving { finishAtNearestPage() }
+            stopSampling()
+        }
     }
 
 
@@ -322,19 +338,18 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         contentInsetAdjustmentBehavior = .never
         showsHorizontalScrollIndicator = false
         showsVerticalScrollIndicator = false
-        isPagingEnabled = !vertical
         alwaysBounceVertical = vertical
-        alwaysBounceHorizontal = !vertical
         semanticContentAttribute = .forceLeftToRight
         if !vertical {
-            // Native paging already snaps at release. A second fast deceleration
-            // profile makes a short turn end abruptly on high-refresh screens.
-            decelerationRate = .normal
-            let down = UISwipeGestureRecognizer(target:self,action:#selector(backSwipe))
-            down.direction = .down
-            addGestureRecognizer(down)
+            // One recognizer owns the complete gesture. UIKit must not run a
+            // competing paging snap or wait for a separate down-swipe to fail.
+            panGestureRecognizer.isEnabled = false
+            scrollsToTop = false
+            delaysContentTouches = false
+            let pan = UIPanGestureRecognizer(target:self,action:#selector(turnPage(_:)))
+            pan.maximumNumberOfTouches = 1
+            addGestureRecognizer(pan)
         }
-        isDirectionalLockEnabled = !vertical
         delegate = self
         addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(tapped(_:))))
     }
@@ -350,7 +365,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         // OCR removals and RTL insertions must wait until UIKit releases the drag.
         let appendOnly = input.mode != 2 && model.gap == input.gap && model.before == input.before &&
             fresh.count > old.count && fresh.starts(with:old) && model.after == input.chapters[old.count].edition
-        if resize && !jump && moving && !settled && !(vertical && appendOnly) {
+        if !jump && moving && !settled && (!vertical || (resize && !appendOnly)) {
             deferred = input
             return
         }
@@ -359,7 +374,13 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         model = input
         if backgroundColor != input.background { backgroundColor = input.background }
         if resize { dirty = true }
-        if jump { jumpTo = input.start; last = nil; pendingSpot = nil; pendingEnd = nil; lastEnd = nil; animatingTap = false; stopSampling() }
+        if jump {
+            horizontalDrag = nil
+            glide = nil
+            downIntent = false
+            jumpTo = input.start; last = nil; pendingSpot = nil; pendingEnd = nil
+            lastEnd = nil; animatingTap = false; stopSampling()
+        }
         if updateCards { needsCardLayout = true }
         if retry {
             requested.removeAll()
@@ -378,10 +399,83 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         if model.after?.id == info.new.id { return info.new }
         return nil
     }
+    // During a drag use exactly the displacement of the finger. When the
+    // finger lifts, drive only the remainder of the turn at display cadence.
+    @objc private func turnPage(_ pan:UIPanGestureRecognizer) {
+        guard !closed,!vertical,let lane,!lane.cells.isEmpty,bounds.width > 0 else { return }
+        let shift = pan.translation(in:superview)
+        let speed = pan.velocity(in:superview)
+        switch pan.state {
+        case .began:
+            downIntent = abs(shift.y) > abs(shift.x) && abs(speed.y) > abs(speed.x)
+            guard !downIntent else { return }
+            // Interrupt an in-flight turn at the last displayed position.
+            glide = nil
+            horizontalDrag = HorizontalDrag(start:contentOffset.x,width:bounds.width,count:lane.cells.count)
+            startSampling()
+            fallthrough
+        case .changed:
+            guard let drag = horizontalDrag else { return }
+            let x = drag.position(translation:shift.x)
+            if x != contentOffset.x { contentOffset = CGPoint(x:x,y:0) }
+        case .ended,.cancelled,.failed:
+            if downIntent {
+                downIntent = false
+                if pan.state == .ended,!moving,shift.y > max(50,abs(shift.x)*1.5) { backSwipe() }
+                return
+            }
+            guard let drag = horizontalDrag else { return }
+            let velocity = pan.state == .ended ? -speed.x : 0
+            let x = drag.destination(x:contentOffset.x,velocity:velocity,cancelled:pan.state != .ended)
+            horizontalDrag = nil
+            slide(to:x,velocity:velocity)
+        default: break
+        }
+    }
+    private func slide(to x:CGFloat,velocity:CGFloat) {
+        startSampling()
+        guard abs(x-contentOffset.x) > 0.5,!UIAccessibility.isReduceMotionEnabled,displayLink != nil else {
+            glide = nil
+            contentOffset = CGPoint(x:x,y:0)
+            settle()
+            return
+        }
+        glide = HorizontalGlide(from:contentOffset.x,to:x,velocity:velocity,width:bounds.width,time:CACurrentMediaTime())
+    }
+    private func finishAtNearestPage() {
+        glide = nil
+        horizontalDrag = nil
+        downIntent = false
+        if let lane,!lane.cells.isEmpty {
+            let page = lane.index(contentOffset.x+lane.viewport.width*0.5)
+            contentOffset = lane.cells[page].frame.origin
+        }
+        settle()
+    }
+    override func accessibilityScroll(_ direction:UIAccessibilityScrollDirection) -> Bool {
+        guard !vertical else { return super.accessibilityScroll(direction) }
+        guard !moving,let lane,!lane.cells.isEmpty else { return false }
+        let delta:Int
+        switch direction {
+        case .left: delta = model.mode == 2 ? -1 : 1
+        case .right: delta = model.mode == 2 ? 1 : -1
+        case .next: delta = 1
+        case .previous: delta = -1
+        default: return false
+        }
+        let next = lane.index(bounds.midX)+delta
+        guard lane.cells.indices.contains(next) else { return false }
+        seek(lane.cells[next].frame.origin)
+        return true
+    }
     private func seek(_ target:CGPoint) {
         guard let lane else { return }
         let point = lane.clamp(target)
         guard point != contentOffset else { return }
+        if !vertical {
+            slide(to:point.x,velocity:0)
+            return
+        }
         animatingTap = !UIAccessibility.isReduceMotionEnabled
         if animatingTap { startSampling() }
         setContentOffset(point,animated:animatingTap)
@@ -436,6 +530,8 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
     func clear() {
         stopSampling()
         closed = true
+        glide = nil
+        horizontalDrag = nil
         delegate = nil
         deferred = nil
         for v in active.values { v.recycle(); v.removeFromSuperview() }
@@ -479,6 +575,7 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         guard !closed,!layingOut,bounds.width > 0,bounds.height > 0 else { return }
         layingOut = true
         defer { layingOut = false }
+        if !vertical,moving,bounds.size != lane?.viewport { finishAtNearestPage() }
         if dirty || bounds.size != lane?.viewport { buildLane() }
         guard let lane,!lane.cells.isEmpty else { return }
         if let point = jumpTo {
@@ -489,6 +586,15 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
         let lower = vertical ? top : lane.index(bounds.minX)
         let upper = lane.index(vertical ? bounds.maxY-0.5 : bounds.maxX-0.5)
         let i = lane.focus(top:top,upper:upper,viewport:bounds)
+        // The common case is two ready, already positioned bitmaps. Let the
+        // compositor move them without touching the model or the cell pool.
+        if !vertical,moving,!needsCardLayout,let rendered,
+           rendered.contains(lower),rendered.contains(upper),
+           active[lane.cells[lower].content.key]?.image != nil,
+           active[lane.cells[upper].content.key]?.image != nil {
+            waitingForPixels = false
+            return
+        }
         // The small set of text cards lives for the lifetime of the loaded
         // chapters. Measure labels once, away from the instant of crossing.
         if needsCardLayout {
@@ -515,7 +621,16 @@ final class PageStrip:UIScrollView,UIScrollViewDelegate {
             }
             render(lane.cells[i])
             for j in min(lower,upper)...max(lower,upper) where j != i { render(lane.cells[j]) }
-            for j in range where j < min(lower,upper) || j > max(lower,upper) { render(lane.cells[j]) }
+            if vertical {
+                for j in range where j < lower || j > upper { render(lane.cells[j]) }
+            } else {
+                // Start immediate neighbours before the far buffer, including RTL.
+                for distance in 1...range.count {
+                    for j in [i+distance,i-distance] where range.contains(j) && (j < min(lower,upper) || j > max(lower,upper)) {
+                        render(lane.cells[j])
+                    }
+                }
+            }
         }
         waitingForPixels = false
         for j in min(lower,upper)...max(lower,upper) {

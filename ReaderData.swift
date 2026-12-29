@@ -5,6 +5,26 @@ func number(_ value: Any?) -> Int? {
     return (value as? String).flatMap(Int.init)
 }
 
+enum GenreNames {
+    static func parse(_ raw:Any?) -> [String] {
+        let wrapped = raw as? [String:Any]
+        let payload = wrapped?["data"] ?? wrapped?["items"] ?? raw
+        let rows:[Any]
+        if let text = payload as? String { rows = text.components(separatedBy:" · ") }
+        else { rows = payload as? [Any] ?? [] }
+        var seen = Set<String>()
+        var names = [String]()
+        for row in rows {
+            let item = row as? [String:Any]
+            let text = (row as? String) ?? (item?["name"] as? String) ?? (item?["label"] as? String)
+            guard let name = text?.trimmingCharacters(in:.whitespacesAndNewlines),
+                  !name.isEmpty,seen.insert(name.lowercased()).inserted else { continue }
+            names.append(name)
+        }
+        return names
+    }
+}
+
 struct Edition: Equatable,Identifiable, Codable {
     let id: Int
     let order: Int
@@ -214,6 +234,11 @@ enum ReaderEdges {
 @main enum ReaderChecks {
     static func main() {
         precondition([0.0,0.24,0.25,0.5,0.75,0.76,1].map(ReaderEdges.step) == [-1,-1,0,0,0,1,1])
+        let genres:[Any] = [["name":"  Боевик "],["name":"боевик"],["label":"Комедия"]," ",["name":"Фэнтези"],["name":"Драма"]]
+        precondition(GenreNames.parse(["data":genres]) == ["Боевик","Комедия","Фэнтези","Драма"])
+        precondition(GenreNames.parse("Драма · Мистика") == ["Драма","Мистика"])
+        precondition(GenreNames.parse(nil).isEmpty)
+        print("Complete genre list, order and deduplication passed")
         let v = Edition.parse([["number":"7.5","volume":"1","item_number":9,"branches":[["id":123,"branch_id":5],["id":124,"branch_id":6]]],
                                ["number":"9","volume":"1","item_number":11,"branches":[["id":125,"branch_id":6],["id":126,"branch_id":5]]],
                                ["number":"10","volume":"1","item_number":12,"branches":[["id":127]]]])
@@ -358,6 +383,35 @@ enum ReaderEdges {
             }
             precondition(changes < 110)
         }
+        for sign:CGFloat in [-1,1] {
+            let drag = HorizontalDrag(start:800,width:400,count:5)
+            let x = drag.position(translation:-60*sign)
+            precondition(drag.destination(x:x,velocity:0,cancelled:false) == 800)
+            precondition(drag.destination(x:x,velocity:1200*sign,cancelled:true) == 800)
+            precondition(drag.position(translation:-999*sign) == 800+400*sign)
+            let target = drag.destination(x:x,velocity:1200*sign,cancelled:false)
+            precondition(target == 800+400*sign)
+            for hz in [60.0,90.0,120.0] {
+                for speed:CGFloat in [0,500,1300,5200] {
+                    let glide = HorizontalGlide(from:x,to:target,velocity:speed*sign,width:400,time:0)
+                    var last = x
+                    for frame in 0...40 {
+                        let spot = glide.position(Double(frame)/hz)
+                        precondition((spot-last)*sign >= -0.00001 && (target-spot)*sign >= -0.00001)
+                        last = spot
+                    }
+                    precondition(last == target)
+                    let mid = glide.position(glide.duration/2)
+                    let interrupted = HorizontalDrag(start:mid,width:400,count:5)
+                    precondition(interrupted.position(translation:0) == mid)
+                    let reverse = interrupted.position(translation:220*sign)
+                    precondition(interrupted.destination(x:reverse,velocity:-1000*sign,cancelled:false) == 800)
+                }
+            }
+        }
+        let one = HorizontalDrag(start:0,width:390,count:1)
+        precondition(one.position(translation:400) == 0 && one.position(translation:-400) == 0)
+        print("Horizontal drag, flick, cancellation, interruption, reversal and 60/90/120 Hz trajectory checks passed")
         for current in 0..<76 {
             let buffer = PageWindow.paged(first:current,last:current,count:76,moving:false,keeping:nil)
             precondition(buffer.count <= 5 && buffer.contains(current))
@@ -613,7 +667,7 @@ struct ReadingLane {
         guard let j = indices[prior.content.key] else { return position(fallback) }
         let frame = cells[j].frame
         if mode != 0 {
-            // Pagination is owned by UIScrollView. Preserve a partial drag,
+            // Preserve a partial drag across changes to the lane,
             // including when the same cell moves because of an RTL append.
             guard frame.width == prior.frame.width else { return frame.origin }
             return clamp(CGPoint(x:offset.x + (frame.minX-prior.frame.minX),y:0))
@@ -624,8 +678,62 @@ struct ReadingLane {
     }
 }
 
-// Keep a spare page on both sides. Partial drags that expose and hide the
-// same neighbour should not continuously create and discard page resources.
+// Coordinates are physical screen points. ReadingLane already mirrors the
+// order of its cells, so the very same motion works in both directions.
+struct HorizontalDrag {
+    let start:CGFloat
+    let width:CGFloat
+    let last:CGFloat
+    private var anchor:CGFloat { (start/width).rounded()*width }
+    init(start:CGFloat,width:CGFloat,count:Int) {
+        self.width = max(1,width)
+        self.last = CGFloat(max(0,count-1))*self.width
+        self.start = min(self.last,max(0,start))
+    }
+    func clamp(_ x:CGFloat) -> CGFloat {
+        min(last,anchor+width,max(0,anchor-width,x))
+    }
+    func position(translation:CGFloat) -> CGFloat { clamp(start-translation) }
+    func destination(x:CGFloat,velocity:CGFloat,cancelled:Bool) -> CGFloat {
+        if cancelled { return anchor }
+        let offset = (x-anchor)/width
+        let speed = velocity/width
+        // A short flick advances one sheet. A change of direction near the
+        // release point can bring the original sheet back without skipping it.
+        let projected = offset + min(0.44,max(-0.44,speed*0.16))
+        if abs(projected) < 0.32 { return anchor }
+        return clamp(anchor+(projected > 0 ? width : -width))
+    }
+}
+
+struct HorizontalGlide {
+    let start:CGFloat
+    let target:CGFloat
+    let time:TimeInterval
+    let duration:TimeInterval
+    private let slope:CGFloat
+    init(from:CGFloat,to:CGFloat,velocity:CGFloat,width:CGFloat,time:TimeInterval) {
+        start = from
+        target = to
+        self.time = time
+        let distance = abs(to-from)
+        let fraction = min(1,distance/max(1,width))
+        let speed = max(0,velocity*(to >= from ? 1 : -1))
+        let normal = 0.12 + 0.16*sqrt(Double(fraction))
+        duration = min(normal,max(0.10,Double(2.4*distance/max(1,speed))))
+        slope = min(2.9,speed*CGFloat(duration)/max(distance,0.001))
+    }
+    func position(_ now:TimeInterval) -> CGFloat {
+        if now <= time { return start }
+        if now >= time+duration { return target }
+        // Cubic Hermite with the finger's release speed and zero terminal
+        // velocity. The slope limit ensures the curve never overshoots.
+        let t = CGFloat((now-time)/duration)
+        let u = 1-t
+        return start+(target-start)*(t*t*(3-2*t)+slope*t*u*u)
+    }
+}
+
 enum PageWindow {
     // At rest keep two full pages in either direction. A normal swipe and a
     // reversal can finish without detaching views or starting any new decodes.

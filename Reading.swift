@@ -19,7 +19,7 @@ struct TitleInfo:Codable {
     let summary:String
     let badges:String
     let authors:String
-    let genres:String
+    var genres:String
     static func text(_ node:Any?) -> String {
         if let plain = node as? String { return plain }
         guard let object = node as? Object else { return "" }
@@ -37,9 +37,9 @@ struct TitleInfo:Codable {
         if let year = data["releaseDateString"] as? String, !year.isEmpty { parts.append(year) }
         if let rating = (data["rating"] as? Object)?["average"] as? String, rating != "0" { parts.append("★ "+rating) }
         if let age = (data["ageRestriction"] as? Object)?["label"] as? String { parts.append(age) }
-        badges = parts.joined(separator:" · ")
+        badges = parts.filter{!$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}.joined(separator:" · ")
         authors = (data["authors"] as? [Object] ?? []).compactMap{$0["name"] as? String}.joined(separator:", ")
-        genres = (data["genres"] as? [Object] ?? []).compactMap{$0["name"] as? String}.joined(separator:" · ")
+        genres = GenreNames.parse(data["genres"]).joined(separator:" · ")
     }
 }
 // No page contents or account credentials. Never populated in private mode.
@@ -105,7 +105,7 @@ struct Contents:View {
     var metadata:String {
         if let details,!details.badges.isEmpty { return details.badges }
         let rating = book.score.map { "★ "+$0 }
-        return [book.kind,book.state,book.year,rating].compactMap{$0}.joined(separator:" · ")
+        return [book.kind,book.state,book.year,rating].compactMap{$0}.filter{!$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}.joined(separator:" · ")
     }
     var countText:String? {
         if let uploaded = details?.uploaded,uploaded > 0 { return "Глав на сайте · \(uploaded)" }
@@ -238,18 +238,31 @@ struct Contents:View {
     }
     var info:some View {
         Section {
-            HStack(alignment:.top,spacing:16) {
-                BookCover(url:book.cover).frame(width:91,height:130).clipShape(RoundedRectangle(cornerRadius:10))
-                VStack(alignment:.leading,spacing:7) {
-                    Text(book.title).font(.headline)
-                    if !metadata.isEmpty { Text(metadata).font(.subheadline).foregroundStyle(.secondary) }
-                    if let details,!details.genres.isEmpty {
-                        Text(details.genres.components(separatedBy:" · ").prefix(3).joined(separator:" · "))
-                            .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            VStack(alignment:.leading,spacing:9) {
+                HStack(alignment:.top,spacing:16) {
+                    BookCover(url:book.cover).frame(width:91,height:130).clipShape(RoundedRectangle(cornerRadius:10))
+                    VStack(alignment:.leading,spacing:7) {
+                        Text(book.title).font(.headline)
+                        if !metadata.isEmpty { Text(metadata).font(.subheadline).foregroundStyle(.secondary) }
+                        if let countText { Text(countText).font(.footnote.weight(.medium)).foregroundStyle(.tint) }
+                        if let details,!details.authors.isEmpty { Text(details.authors).font(.footnote).foregroundStyle(.secondary).lineLimit(2) }
+                        TitleButtons(book:book,url:url,mark:$mark,checking:checkingMark,failed:markError,retry:{version += 1})
                     }
-                    if let countText { Text(countText).font(.footnote.weight(.medium)).foregroundStyle(.tint) }
-                    if let details,!details.authors.isEmpty { Text(details.authors).font(.footnote).foregroundStyle(.secondary).lineLimit(2) }
-                    TitleButtons(book:book,url:url,mark:$mark,checking:checkingMark,failed:markError,retry:{version += 1})
+                }
+                let names = GenreNames.parse(details?.genres)
+                let tags = names.isEmpty ? (book.genreNames ?? []) : names
+                if !tags.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(spacing:7) {
+                            ForEach(tags,id:\.self) { name in
+                                Text(name).font(.footnote.weight(.medium)).fixedSize()
+                                    .foregroundStyle(Accent.color(accent))
+                                    .padding(.horizontal,11).padding(.vertical,6)
+                                    .background(Accent.color(accent).opacity(0.13),in:Capsule())
+                            }
+                        }
+                    }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize,axes:.horizontal)
+                        .accessibilityElement(children:.contain).accessibilityLabel("Жанры")
                 }
             }
             if let details {
@@ -460,7 +473,7 @@ struct Contents:View {
         }
         .task(id:loadID) {
             details = TitleInfo.cached(book.id)
-            if let info = await TitleInfo.fetch(api,book) { details = info }
+            if let info = await TitleInfo.fetch(api,book,forCard:true) { details = info }
         }
         .sheet(isPresented:$choosingTranslation) {
             TranslationChooser(groups:groups,preferred:primaryTeam,picks:chosen) { picks in
