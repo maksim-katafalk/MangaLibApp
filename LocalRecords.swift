@@ -9,9 +9,9 @@ private struct RecoverableRow<T:Decodable>:Decodable {
 struct LocalRecords<T:Codable & Identifiable> {
     let rows:[T]
     let repaired:Bool
-    init(_ raw:Data?,backup:Data? = nil) {
+    init(_ raw:Data?,backup:Data? = nil,accepting:(T)->Bool = { _ in true }) {
         let decoder = JSONDecoder()
-        if let raw,let clean = try? decoder.decode([T].self,from:raw) {
+        if let raw,let clean = try? decoder.decode([T].self,from:raw),clean.allSatisfy(accepting) {
             rows = clean
             repaired = false
             return
@@ -19,7 +19,7 @@ struct LocalRecords<T:Codable & Identifiable> {
         let surviving = raw.flatMap { try? decoder.decode([RecoverableRow<T>].self,from:$0) } ?? []
         let fallback = backup.flatMap { try? decoder.decode([T].self,from:$0) } ?? []
         var ids = Set<T.ID>()
-        rows = (surviving.compactMap(\.value) + fallback).filter { ids.insert($0.id).inserted }
+        rows = (surviving.compactMap(\.value) + fallback).filter { accepting($0) && ids.insert($0.id).inserted }
         repaired = raw != nil || backup != nil
     }
 }
@@ -32,19 +32,19 @@ struct LocalIndex<T:Codable & Identifiable> {
     private var damaged:URL { file.appendingPathExtension("damaged") }
     private(set) var writable = false
     init(_ file:URL) { self.file = file }
-    mutating func load() throws -> LocalRecords<T> {
+    mutating func load(accepting:(T)->Bool = { _ in true }) throws -> LocalRecords<T> {
         writable = false
         let data:Data?
         do { data = try Data(contentsOf:file) }
         catch let e as CocoaError where e.code == .fileReadNoSuchFile { data = nil }
-        if let data,let rows = try? JSONDecoder().decode([T].self,from:data) {
+        if let data,let rows = try? JSONDecoder().decode([T].self,from:data),rows.allSatisfy(accepting) {
             writable = true
             return LocalRecords(clean:rows)
         }
         let backup:Data?
         do { backup = try Data(contentsOf:mirror) }
         catch let e as CocoaError where e.code == .fileReadNoSuchFile { backup = nil }
-        let result = LocalRecords<T>(data,backup:backup)
+        let result = LocalRecords<T>(data,backup:backup,accepting:accepting)
         if let data { try data.write(to:damaged,options:.atomic) }
         writable = true
         return result

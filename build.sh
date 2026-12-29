@@ -57,6 +57,15 @@ sed '/^#if SWIPE_TESTS/,$d' SwipeTrace.swift > build/ProbeTrace.swift
 } > build/ProbeTypes.swift
 xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" -parse-as-library -DSYNC_TESTS build/SyncTypes.swift ReaderData.swift ActivityData.swift -DREGRESSION_TESTS LocalRecords.swift build/Probe*.swift RegressionChecks.swift -o build/RegressionProbes
 build/RegressionProbes
+# Run the production bookmark sequence against an in-memory transport.
+{
+  echo 'import SwiftUI'
+  echo '@MainActor extension Service {'
+  sed -n '/^    func bookmark(_ book:/,/^    }/p; /^    func mark(_ book:/,/^    }/p; /^    private func reserveBookmark(_ book:/,/^    }/p; /^    func update(_ book:/,/^    }/p' MangaLib.swift
+  echo '}'
+} > build/ServiceSubset.swift
+xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" -parse-as-library -DSYNC_TESTS -DRECOVERY_TESTS build/SyncTypes.swift ReaderData.swift ActivityData.swift LocalRecords.swift build/Probe*.swift build/ServiceSubset.swift RecoveryChecks.swift -o build/RecoveryProbes
+build/RecoveryProbes
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 ios=(xcrun --sdk iphoneos swiftc -sdk "$sdk" -swift-version 5 -parse-as-library -target arm64-apple-ios18.0 -O)
 "${ios[@]}" *.swift -o "$app/MangaLib"
@@ -71,7 +80,7 @@ cat > "$app/Info.plist" <<EOF
 <key>CFBundleName</key><string>MangaLib</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.9.11</string>
+<key>CFBundleShortVersionString</key><string>0.9.12</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
@@ -134,7 +143,7 @@ cat > build/Progress.plist <<EOF
 <key>CFBundleName</key><string>MangaLibProgress</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp.Progress</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleShortVersionString</key><string>0.9.11</string>
+<key>CFBundleShortVersionString</key><string>0.9.12</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 <key>MinimumOSVersion</key><string>18.0</string>

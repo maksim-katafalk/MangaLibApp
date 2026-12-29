@@ -167,7 +167,8 @@ struct Chapter {
         }
         throw Problem("Перевод не найден в оглавлении. Проверьте закладку на сайте.")
     }
-    func update(_ book: Book, from old: Mark, chapter: Chapter, to page: Int, item: Int? = nil, valid: () -> Bool = { true }) async throws -> Mark {
+    func update(_ book: Book, from old: Mark, chapter: Chapter, to page: Int, item: Int? = nil,
+                submitting: () -> Void = {}, valid: () -> Bool = { true }) async throws -> Mark {
         guard old.status > 0 else { throw Problem("Сначала добавьте тайтл в библиотеку.") }
         try reserveBookmark(book)
         defer { bookmarkWrites.remove(book.id) }
@@ -179,6 +180,7 @@ struct Chapter {
         guard valid() else { throw CancellationError() }
         guard self.user == user, current == old else { throw Problem("Закладка изменилась на сайте. Запись отменена. Нажмите «Обновить».") }
         let body: Object = ["media_type":"manga","media_slug":book.id,"bookmark":["item_id":target,"status":old.status,"progress":String(page)] as Object,"meta":["item_number":chapter.order]]
+        submitting()
         _ = try await request("/bookmarks", body:body)
         let result = try await mark(book)
         guard result.page == page && result.status == old.status && result.item == target else { throw Problem("Сервер не подтвердил новую позицию. Проверьте сайт.") }

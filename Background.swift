@@ -249,12 +249,15 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
         let ok = success
         let code = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
         let retry = Pool.pages.retry(code) || (code == 200 && !validImage)
-        DispatchQueue.main.async { Shelf.shared.arrived(key,index,ok,downloadTask,retry:retry) }
+        let reason:StaticString = code != 200 ? "Страница не загрузилась · HTTP"
+            : (validImage ? "Не удалось записать страницу на диск" : "Ответ не содержит допустимого изображения")
+        DispatchQueue.main.async { Shelf.shared.arrived(key,index,ok,downloadTask,retry:retry,reason:reason,code:code) }
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?) {
         guard error != nil, let (key,index) = Self.decode(task) else { return }
         let retry = Pool.retry(error)
-        DispatchQueue.main.async { Shelf.shared.arrived(key,index,false,task,retry:retry) }
+        let code = (error as NSError?)?.code
+        DispatchQueue.main.async { Shelf.shared.arrived(key,index,false,task,retry:retry,reason:"Ошибка загрузки страницы · URLSession",code:code) }
     }
     func urlSessionDidFinishEvents(forBackgroundURLSession session:URLSession) {
         DispatchQueue.main.async {
@@ -281,7 +284,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
         flags.isExcludedFromBackup = true
         try? root.setResourceValues(flags)
         do {
-            let loaded = try index.load()
+            let loaded = try index.load(accepting: { !$0.leaves.isEmpty })
             items = loaded.rows
             if loaded.repaired { EventLog.shared.write(.download,"Восстановлен индекс загрузок, глав",code:items.count) }
         } catch {
@@ -384,7 +387,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
         save()
         DownloadQueue.shared.wake()
     }
-    func arrived(_ key:UUID,_ index:Int,_ success:Bool,_ task:URLSessionTask,retry:Bool) {
+    func arrived(_ key:UUID,_ index:Int,_ success:Bool,_ task:URLSessionTask,retry:Bool,reason:StaticString,code:Int?) {
         let tag = "\(key.uuidString):\(index)"
         if restored && running[tag] !== task { return }
         running.removeValue(forKey:tag)
@@ -399,7 +402,10 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
         if success {
             items[i].done.insert(index)
             items[i].failures.remove(index)
-        } else { items[i].failures.insert(index); EventLog.shared.write(.download,"Страница не загрузилась",failed:true) }
+        } else {
+            items[i].failures.insert(index)
+            EventLog.shared.write(.download,reason,failed:true,code:code)
+        }
         let chapter = items[i]
         if chapter.done.count + chapter.failures.count == chapter.leaves.count {
             save()

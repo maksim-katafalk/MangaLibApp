@@ -70,6 +70,10 @@ private final class LoginBrowser: NSObject, ObservableObject, WKNavigationDelega
         route = LoginRoute(state: flow.id.uuidString)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        // Apply to the isolated sign-in window only, including VK redirects.
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            config.defaultWebpagePreferences.preferredContentMode = .mobile
+        }
         config.upgradeKnownHostsToHTTPS = true
         if #available(iOS 18.2, *) {
             config.defaultWebpagePreferences.preferredHTTPSNavigationPolicy = .errorOnFailure
@@ -198,6 +202,12 @@ private final class LoginBrowser: NSObject, ObservableObject, WKNavigationDelega
         loading = true
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // The form is usable even if a subresource is slow to finish.
+        guard !done, current === navigation else { return }
+        loading = false
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard !done, current === navigation else { return }
         loading = false
@@ -211,7 +221,10 @@ private final class LoginBrowser: NSObject, ObservableObject, WKNavigationDelega
         guard !done, current == nil || navigation == nil || current === navigation else { return }
         let e = error as NSError
         if (e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled) ||
-           (e.domain == "WebKitErrorDomain" && e.code == 102) { return }
+           (e.domain == "WebKitErrorDomain" && e.code == 102) {
+            if !web.isLoading { loading = false }
+            return
+        }
         let url = (e.userInfo[NSURLErrorFailingURLErrorKey] as? URL)
             ?? (e.userInfo[NSURLErrorFailingURLStringErrorKey] as? String).flatMap { URL(string: $0) }
         let ats = e.domain == NSURLErrorDomain && e.code == NSURLErrorAppTransportSecurityRequiresSecureConnection
@@ -254,8 +267,12 @@ struct LoginPage: View {
     }
     var body: some View {
         LoginWebView(web: browser.web)
+            .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 430 : .infinity)
+            .frame(maxWidth: .infinity)
             .overlay(alignment: .top) {
-                if browser.loading { ProgressView().padding(10).background(.regularMaterial, in: Capsule()) }
+                if browser.loading {
+                    ProgressView().padding(10).background(.regularMaterial, in: Capsule()).allowsHitTesting(false)
+                }
             }
             .alert("Вход прерван", isPresented: Binding(
                 get: { browser.notice != nil },

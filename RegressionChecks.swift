@@ -16,10 +16,11 @@ import Foundation
     var attempts = 0
     var value = Mark(item:7,status:1,page:2,updated:nil)
     func mark(_ book:Book) async throws -> Mark { value }
-    func update(_ book:Book,from:Mark,chapter:Chapter,to page:Int,item:Int,valid:()->Bool = {true}) async throws -> Mark {
+    func update(_ book:Book,from:Mark,chapter:Chapter,to page:Int,item:Int,submitting:()->Void = {},valid:()->Bool = {true}) async throws -> Mark {
         attempts += 1
         guard online else { throw URLError(.notConnectedToInternet) }
         guard valid() else { throw CancellationError() }
+        submitting()
         value = Mark(item:item,status:1,page:page,updated:nil)
         return value
     }

@@ -11,7 +11,7 @@ struct DownloadBatch:Codable,Identifiable {
     var expected:Set<Int>?
     var ids:Set<Int> { expected ?? Set((pending + failed).map(\.id)) }
     func missing(_ items:[SavedChapter]) -> Set<Int> {
-        let stored = items.lazy.filter { $0.owner == owner && $0.book.id == book.id }.map { $0.edition.id }
+        let stored = items.lazy.filter { $0.owner == owner && $0.book.id == book.id && !$0.leaves.isEmpty }.map { $0.edition.id }
         return ids.subtracting(stored).subtracting(pending.map(\.id)).subtracting(failed.map(\.id))
     }
     // Rebuild pending work by stable edition ID. Never substitute another team.
@@ -269,7 +269,7 @@ struct QueueStatus:View {
                             else if let text = job.message { Text(text).font(.caption).foregroundStyle(.orange).lineLimit(2) }
                             HStack {
                                 if !job.failed.isEmpty || !job.missing(shelf.items).isEmpty {
-                                    Button("Повторить") { Task { await queue.retry(job.id,api) } }.disabled(incognito || !shelf.restored)
+                                Button("Повторить попытку") { Task { await queue.retry(job.id,api) } }.disabled(incognito || !shelf.restored)
                                 }
                                 else if !job.pending.isEmpty { Button("Продолжить") { queue.wake(api) }.disabled(incognito) }
                                 Spacer()

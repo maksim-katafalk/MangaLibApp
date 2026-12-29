@@ -156,7 +156,11 @@ struct IconPicker:View {
         return Image(systemName:"app.fill")
     }
     private var restriction:String? {
-        guard #available(iOS 26.1, *) else { return "В этой сборке смена иконки доступна начиная с iOS 26.1." }
+        guard #available(iOS 26.1, *) else {
+            return UIDevice.current.userInterfaceIdiom == .pad
+                ? "Смена иконок не поддерживается на версиях iPadOS ниже 26.1."
+                : "Смена иконок не поддерживается на версиях iOS ниже 26.1."
+        }
         return UIApplication.shared.supportsAlternateIcons ? nil : "Для этой установки iOS не разрешает смену иконки."
     }
     func change(_ key:String) {
@@ -197,6 +201,9 @@ struct IconPicker:View {
         }
     }
     var body:some View {
+        let reason = restriction
+        let locked = reason != nil
+        let selection = locked ? Color.secondary : Accent.color(accent)
         List {
             Section {
             ForEach(palettes.indices,id:\.self) { i in
@@ -206,13 +213,15 @@ struct IconPicker:View {
                         preview(entry.name).resizable().frame(width:58,height:58)
                             .clipShape(RoundedRectangle(cornerRadius:13,style:.continuous))
                             .overlay(RoundedRectangle(cornerRadius:13).stroke(Color.primary.opacity(0.15)))
-                        Text(entry.label).foregroundStyle(entry.name == active ? Accent.color(accent) : Color.primary)
+                            .grayscale(locked ? 1 : 0)
+                            .opacity(locked ? 0.45 : 1)
+                        Text(entry.label).foregroundStyle(locked ? Color.secondary : (entry.name == active ? selection : Color.primary))
                         Spacer()
-                        if entry.name == active { Image(systemName:"checkmark.circle.fill").font(.title2).foregroundStyle(Accent.color(accent)) }
+                        if entry.name == active { Image(systemName:"checkmark.circle.fill").font(.title2).foregroundStyle(selection) }
                     }.frame(minHeight:68).contentShape(Rectangle())
-                }.disabled(changing || restriction != nil).accessibilityAddTraits(active == entry.name ? .isSelected : [])
+                }.disabled(changing || locked).accessibilityAddTraits(active == entry.name ? .isSelected : [])
             }
-            } footer: { if let restriction { Text(restriction) } }
+            } footer: { if let reason { Text(reason) } }
         }.oledSurface().navigationTitle("Иконка приложения").navigationBarTitleDisplayMode(.inline)
         .onChange(of:phase) { _,state in if state == .active && !changing { active = ChosenIcon.name } }
         .alert("Не удалось сменить иконку",isPresented:$error) { Button("Закрыть") {} } message: { Text(details) }

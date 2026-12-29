@@ -224,8 +224,18 @@ struct SignIn:View {
                         try await api.restore()
                     }
                 }
+                .id(pending.id)
                 .navigationTitle("LibSocial").navigationBarTitleDisplayMode(.inline)
-                .toolbar { AccentButton("Закрыть") { flow = nil } }
+                .toolbar {
+                    if UIDevice.current.userInterfaceIdiom == .pad {
+                        ToolbarItem(placement:.topBarLeading) {
+                            Button { flow = Login() } label: {
+                                Label("Начать вход заново",systemImage:"arrow.clockwise")
+                            }
+                        }
+                    }
+                    ToolbarItem(placement:.topBarTrailing) { AccentButton("Закрыть") { flow = nil } }
+                }
             }
         }
     }

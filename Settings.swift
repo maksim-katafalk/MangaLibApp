@@ -111,7 +111,7 @@ struct OfflineView:View {
                 ProgressView(value:Double(chapter.done.count),total:Double(max(1,chapter.leaves.count)))
                 Text("Загружено \(chapter.done.count) из \(chapter.leaves.count)").font(.caption)
                 if !chapter.failures.isEmpty && !editing {
-                    AccentButton("Повторить ошибки (\(chapter.failures.count))") { shelf.retry(chapter) }.buttonStyle(.borderless).disabled(incognito)
+                    AccentButton("Повторить попытку (\(chapter.failures.count))") { shelf.retry(chapter) }.buttonStyle(.borderless).disabled(incognito)
                 }
             }
         }.padding(.vertical,4).swipeActions(edge:.trailing,allowsFullSwipe:false) {

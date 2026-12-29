@@ -81,6 +81,9 @@ struct Visit:Equatable,Codable, Identifiable {
     private var pending:Change?
     private var blocked = false
     private var revision = 0
+    // The next page turn supersedes the queued retry, but a POST already
+    // sent to the server may have succeeded before its response was lost.
+    private var uncertain:(owner:Int,book:String,base:Mark,spot:Spot)?
 
     static func temporary(_ error:Error) -> Bool {
         if let url = error as? URLError {
@@ -108,7 +111,10 @@ struct Visit:Equatable,Codable, Identifiable {
         guard api.user == change.owner, !Privacy.isOn, change.manual || Privacy.autoSync else { return }
         let ticket = revision
         let p = change.spot
-        guard old.item != p.item || old.page != p.page else { if note != nil { note = nil }; return }
+        if uncertain?.owner != change.owner || uncertain?.book != book.id || uncertain?.base != old {
+            uncertain = nil
+        }
+        guard uncertain != nil || old.item != p.item || old.page != p.page else { if note != nil { note = nil }; return }
         working = true
         if note != nil { note = nil }
         Task {
@@ -116,21 +122,47 @@ struct Visit:Equatable,Codable, Identifiable {
                 working = false
                 if pending != nil { flush(api,book,mark) }
             }
+            var base = old
+            var submitted = false
+            let valid = {
+                api.user == change.owner && !Privacy.isOn && (change.manual || Privacy.autoSync)
+            }
             do {
-                let fresh = try await api.update(book,from:old,chapter:change.chapter,to:p.page,item:p.item)
+                guard valid() else { return }
+                if let previous = uncertain {
+                    let current = try await api.mark(book)
+                    guard valid(), mark.wrappedValue == old else { return }
+                    guard current == old || current.acknowledges(previous.spot,from:old) else {
+                        throw Problem("Закладка изменилась на сайте. Запись отменена. Нажмите «Обновить».")
+                    }
+                    uncertain = nil
+                    base = current
+                    mark.wrappedValue = current
+                }
+                let fresh:Mark
+                if base.item == p.item && base.page == p.page {
+                    fresh = base
+                } else {
+                    fresh = try await api.update(book,from:base,chapter:change.chapter,to:p.page,item:p.item,
+                                                 submitting:{ submitted = true },valid:valid)
+                }
                 guard api.user == change.owner else { return }
                 mark.wrappedValue = fresh
                 if let i = api.books.firstIndex(where:{$0.id == book.id}) { api.books[i].page = p.page }
                 if change.manual { note = "Сохранено на MangaLib" }
             } catch {
                 EventLog.shared.write(.sync,"Не удалось сохранить позицию",error:error)
+                if submitted, valid(), Self.temporary(error), mark.wrappedValue == base {
+                    uncertain = (change.owner,book.id,base,p)
+                }
                 if ticket == revision, api.user == change.owner, !change.manual, Privacy.autoSync,
-                   Self.temporary(error), mark.wrappedValue == old {
+                   Self.temporary(error), mark.wrappedValue == base {
                     let key = "place.\(change.owner).\(book.id)"
                     // A close or a newer reader can have saved a different position.
                     if let latest = Spot.read(key), latest.item == p.item, latest.page == p.page {
-                        OfflineSync.shared.record(change.owner,book,change.edition,p,old,change.chapter.count) { [weak self,weak api] fresh in
-                            guard let self, self.revision == ticket,api?.user == change.owner,mark.wrappedValue == old else { return }
+                        OfflineSync.shared.record(change.owner,book,change.edition,p,base,change.chapter.count,unconfirmed:uncertain?.spot) { [weak self,weak api,base] fresh in
+                            guard let self, self.revision == ticket,api?.user == change.owner,mark.wrappedValue == base else { return }
+                            self.uncertain = nil
                             mark.wrappedValue = fresh
                             self.note = nil
                         }
@@ -146,6 +178,13 @@ struct Visit:Equatable,Codable, Identifiable {
     }
 }
 
+private extension Mark {
+    func acknowledges(_ target:Spot?,from original:Mark) -> Bool {
+        guard let target else { return false }
+        return status == original.status && item == target.item && page == target.page
+    }
+}
+
 // Only an already verified MangaLib bookmark can be updated after offline reading.
 struct DeferredPosition:Codable,Identifiable {
     var id:UUID { revision }
@@ -156,6 +195,7 @@ struct DeferredPosition:Codable,Identifiable {
     let spot:Spot
     let baseline:Mark
     let revision:UUID
+    var unconfirmed:Spot? = nil
     var key:String { "place.\(owner).\(book.id)" }
 }
 
@@ -194,12 +234,14 @@ struct DeferredPosition:Codable,Identifiable {
             entries.removeAll{$0.owner == owner && (id == nil || $0.book.id == id)}
         }
     }
-    func record(_ owner:Int,_ book:Book,_ edition:Edition,_ p:Spot,_ baseline:Mark?,_ count:Int,done:((Mark)->Void)? = nil) {
+    func record(_ owner:Int,_ book:Book,_ edition:Edition,_ p:Spot,_ baseline:Mark?,_ count:Int,
+                unconfirmed:Spot? = nil,done:((Mark)->Void)? = nil) {
         guard owner > 0, Privacy.autoSync, let baseline,baseline.status > 0 else { return }
+        let prior = unconfirmed ?? entries.first(where: { $0.owner == owner && $0.book.id == book.id && $0.baseline == baseline })?.unconfirmed
         forget(owner,book.id)
-        guard p.item != baseline.item || p.page != baseline.page else { return }
+        guard prior != nil || p.item != baseline.item || p.page != baseline.page else { return }
         let rev = UUID()
-        entries.append(DeferredPosition(owner:owner,book:book,edition:edition,pages:count,spot:p,baseline:baseline,revision:rev))
+        entries.append(DeferredPosition(owner:owner,book:book,edition:edition,pages:count,spot:p,baseline:baseline,revision:rev,unconfirmed:prior))
         completions[rev] = done
     }
     func drain(_ api:Service) async {
@@ -217,12 +259,11 @@ struct DeferredPosition:Codable,Identifiable {
             do {
                 let current = try await api.mark(item.book)
                 guard valid() else { continue }
-                if current != item.baseline {
-                    if current.item == item.spot.item && current.page == item.spot.page && current.status == item.baseline.status {
-                        completions[item.revision]?(current)
-                    } else {
-                        api.warning = "Закладка «\(item.book.title)» изменилась на сайте. Локальная позиция сохранена отдельно."
-                    }
+                if current.acknowledges(item.spot,from:item.baseline) {
+                    completions[item.revision]?(current)
+                    if let i = api.books.firstIndex(where:{$0.id == item.book.id}) { api.books[i].page = current.page }
+                } else if current != item.baseline && !current.acknowledges(item.unconfirmed,from:item.baseline) {
+                    api.warning = "Закладка «\(item.book.title)» изменилась на сайте. Локальная позиция сохранена отдельно."
                 } else {
                     let info = Chapter(title:item.edition.title,order:item.edition.order,count:item.pages)
                     let saved = try await api.update(item.book,from:current,chapter:info,to:item.spot.page,item:item.spot.item,valid:valid)
