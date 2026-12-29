@@ -164,6 +164,8 @@ struct SavedChapter:Codable,Identifiable {
     var baseline:Mark? = nil
     var done:Set<Int> = []
     var failures:Set<Int> = []
+    var direct:Bool? = nil
+    var noSpace:Bool? = nil
     var complete:Bool { !leaves.isEmpty && done.count == leaves.count }
     var folder:URL { Self.root.appendingPathComponent(id.uuidString,isDirectory:true) }
     static let root = URL.applicationSupportDirectory.appendingPathComponent("Chapters",isDirectory:true)
@@ -177,7 +179,7 @@ struct SavedChapter:Codable,Identifiable {
     }
 }
 
-final class Transfer:NSObject,URLSessionDownloadDelegate {
+final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate {
     static let shared = Transfer()
     static let identifier = (Bundle.main.bundleIdentifier ?? "MangaLib")+".offline.v1"
     private let queue:OperationQueue = {
@@ -202,6 +204,10 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
     lazy var backgrounds = [make(Self.identifier,wifi:false),make(Self.identifier+".wifi",wifi:true),
         make(Self.identifier+".serial",wifi:false,serial:true),make(Self.identifier+".serial.wifi",wifi:true,serial:true)]
     lazy var foregrounds = [make(nil,wifi:false),make(nil,wifi:true)]
+    // Both session types use the same serial delegate queue. Identifiers
+    // assigned by different sessions can collide, so key by the task itself.
+    private var streams:[ObjectIdentifier:PageStream] = [:]
+    @MainActor var directSession:URLSession { foregrounds[DownloadPolicy.wifiOnly ? 1 : 0] }
     @MainActor var selected:URLSession {
         let index = DownloadPolicy.wifiOnly ? 1 : 0
         return DownloadPolicy.background ? backgrounds[index + (DownloadPolicy.parallel ? 0 : 2)] : foregrounds[index]
@@ -230,11 +236,25 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
         do { try (data as Data).write(to:file,options:.atomic); return true } catch { return false }
     }
     func urlSession(_ session:URLSession,downloadTask:URLSessionDownloadTask,didFinishDownloadingTo location:URL) {
+        finish(downloadTask,location)
+    }
+    func urlSession(_ session:URLSession,dataTask:URLSessionDataTask,didReceive data:Data) {
+        guard let (key,index) = Self.decode(dataTask),
+              let response = dataTask.response as? HTTPURLResponse,response.statusCode == 200,
+              let url = response.url,Leaf.location(url.absoluteString) != nil else { return }
+        let id = ObjectIdentifier(dataTask)
+        let stream = streams[id] ?? PageStream(destination:SavedChapter.file(key,index))
+        streams[id] = stream
+        stream.append(data)
+        if stream.failure != nil { dataTask.cancel() }
+    }
+    private func finish(_ downloadTask:URLSessionTask,_ location:URL?) {
         guard let (key,index) = Self.decode(downloadTask) else { return }
         let file = SavedChapter.file(key,index)
         var success = false
         var validImage = false
-        if let response = downloadTask.response as? HTTPURLResponse, response.statusCode == 200,
+        var storageError:Error?
+        if let location,let response = downloadTask.response as? HTTPURLResponse, response.statusCode == 200,
            let url = response.url, Leaf.location(url.absoluteString) != nil,
            let source = CGImageSourceCreateWithURL(location as CFURL,nil), CGImageSourceGetCount(source) > 0,
            CGImageSourceGetStatus(source) == .statusComplete {
@@ -244,20 +264,47 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
                     try FileManager.default.moveItem(at:location,to:file)
                 }
                 success = true
-            } catch { success = FileManager.default.fileExists(atPath:file.path) }
+            } catch {
+                success = FileManager.default.fileExists(atPath:file.path)
+                if !success { storageError = error }
+            }
         }
         let ok = success
         let code = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
         let retry = Pool.pages.retry(code) || (code == 200 && !validImage)
         let reason:StaticString = code != 200 ? "Страница не загрузилась · HTTP"
             : (validImage ? "Не удалось записать страницу на диск" : "Ответ не содержит допустимого изображения")
-        DispatchQueue.main.async { Shelf.shared.arrived(key,index,ok,downloadTask,retry:retry,reason:reason,code:code) }
+        let diagnostic = (storageError as NSError?)?.code ?? code
+        let full = PageStream.outOfSpace(storageError)
+        DispatchQueue.main.async { Shelf.shared.arrived(key,index,ok,downloadTask,retry:retry,reason:reason,code:diagnostic,full:full) }
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?) {
-        guard error != nil, let (key,index) = Self.decode(task) else { return }
+        let stream = streams.removeValue(forKey:ObjectIdentifier(task))
+        stream?.close()
+        defer { stream?.discard() }
+        guard let (key,index) = Self.decode(task) else { return }
+        if let failure = stream?.failure {
+            let code = (failure as NSError).code
+            let full = PageStream.outOfSpace(failure)
+            DispatchQueue.main.async {
+                Shelf.shared.arrived(key,index,false,task,retry:false,reason:"Ошибка прямой записи на диск",code:code,full:full)
+            }
+            return
+        }
+        guard let error else {
+            if task is URLSessionDataTask { finish(task,stream?.path) }
+            return
+        }
         let retry = Pool.retry(error)
-        let code = (error as NSError?)?.code
-        DispatchQueue.main.async { Shelf.shared.arrived(key,index,false,task,retry:retry,reason:"Ошибка загрузки страницы · URLSession",code:code) }
+        let issue = error as NSError
+        let recover = task is URLSessionDownloadTask && issue.domain == NSURLErrorDomain &&
+            issue.code == URLError.cannotCreateFile.rawValue
+        let full = PageStream.outOfSpace(error)
+        let cause = (issue.userInfo[NSUnderlyingErrorKey] as? NSError)?.code
+        DispatchQueue.main.async {
+            Shelf.shared.arrived(key,index,false,task,retry:retry,reason:"Ошибка загрузки страницы · URLSession",
+                                 code:issue.code,recover:recover,full:full,cause:cause)
+        }
     }
     func urlSessionDidFinishEvents(forBackgroundURLSession session:URLSession) {
         DispatchQueue.main.async {
@@ -303,6 +350,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
             }
             for i in items.indices {
                 var chapter = items[i]
+                if chapter.direct == true { PageStream.removeInterrupted(in:chapter.folder) }
                 for j in chapter.leaves.indices {
                     if fs.fileExists(atPath:SavedChapter.file(chapter.id,j).path) {
                         chapter.done.insert(j)
@@ -352,30 +400,40 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
     func schedule() {
         guard restored else { return }
         let allowed = permitted
+        let foreground = UIApplication.shared.applicationState != .background
         for task in running.values {
-            if allowed && task.state == .suspended { task.resume() }
-            if !allowed && (!DownloadPolicy.background || Privacy.isOn) && task.state == .running { task.suspend() }
+            let direct = task is URLSessionDataTask
+            if allowed && (!direct || foreground) && task.state == .suspended { task.resume() }
+            let pause = direct ? (!allowed || !foreground) : (!allowed && (!DownloadPolicy.background || Privacy.isOn))
+            if pause && task.state == .running { task.suspend() }
         }
         guard allowed else { return }
         let parallel = DownloadPolicy.parallel || DownloadPolicy.background
+        var slots = (DownloadPolicy.parallel ? 3 : 1) - running.values.filter { $0 is URLSessionDataTask }.count
         for chapter in items.reversed() where !chapter.complete {
+            let direct = chapter.direct == true
+            if direct && (!foreground || slots <= 0) { continue }
             for j in chapter.leaves.indices where !chapter.done.contains(j) && !chapter.failures.contains(j) {
                 if !parallel && !running.isEmpty { return }
                 let tag = "\(chapter.id.uuidString):\(j)"
                 guard running[tag] == nil else { continue }
-                _ = submit(chapter.leaves[j].url,tag:tag,attempted:[])
+                if submit(chapter.leaves[j].url,tag:tag,attempted:[],direct:direct),direct {
+                    slots -= 1
+                    if slots == 0 { break }
+                }
             }
         }
     }
     // Keep attempted hosts in iOS's task description across process relaunches.
-    private func submit(_ source:URL,tag:String,attempted:Set<String>) -> Bool {
+    private func submit(_ source:URL,tag:String,attempted:Set<String>,direct:Bool) -> Bool {
         guard let target = Routes.shared.ordered(source).first(where:{!attempted.contains($0.host ?? "")}),
               let host = target.host, Leaf.location(target.absoluteString) != nil else { return false }
         var r = URLRequest(url:target)
         r.allowsCellularAccess = !DownloadPolicy.wifiOnly
         r.httpShouldHandleCookies = false
         r.setValue("https://mangalib.org/",forHTTPHeaderField:"Referer")
-        let task = Transfer.shared.selected.downloadTask(with:r)
+        let task:URLSessionTask = direct ? Transfer.shared.directSession.dataTask(with:r)
+                                          : Transfer.shared.selected.downloadTask(with:r)
         task.taskDescription = tag + ":" + attempted.union([host]).sorted().joined(separator:",")
         running[tag] = task
         task.resume()
@@ -384,20 +442,44 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
     func retry(_ chapter:SavedChapter) {
         guard let i = items.firstIndex(where:{$0.id == chapter.id}), !Privacy.isOn else { return }
         items[i].failures.removeAll()
+        items[i].noSpace = nil
         save()
         DownloadQueue.shared.wake()
     }
-    func arrived(_ key:UUID,_ index:Int,_ success:Bool,_ task:URLSessionTask,retry:Bool,reason:StaticString,code:Int?) {
+    func arrived(_ key:UUID,_ index:Int,_ success:Bool,_ task:URLSessionTask,retry:Bool,reason:StaticString,code:Int?,
+                 recover:Bool = false,full:Bool = false,cause:Int? = nil) {
         let tag = "\(key.uuidString):\(index)"
         if restored && running[tag] !== task { return }
         running.removeValue(forKey:tag)
-        defer { if !DownloadPolicy.parallel && !DownloadPolicy.background { schedule() } }
+        defer { if task is URLSessionDataTask || (!DownloadPolicy.parallel && !DownloadPolicy.background) { schedule() } }
         guard let i = items.firstIndex(where:{$0.id == key}),items[i].leaves.indices.contains(index), !items[i].done.contains(index) else { return }
+        if full {
+            let missing = Set(items[i].leaves.indices).subtracting(items[i].done)
+            items[i].noSpace = true
+            items[i].failures = missing
+            for j in missing { running.removeValue(forKey:"\(key.uuidString):\(j)")?.cancel() }
+            EventLog.shared.write(.download,"Недостаточно места для главы",failed:true,code:code)
+            save()
+            DownloadQueue.shared.wake()
+            return
+        }
+        if recover {
+            // Don't count this as an image/CDN failure. Retry through a
+            // data task once, without changing the user's background setting.
+            if items[i].direct != true {
+                items[i].direct = true
+                EventLog.shared.write(.download,"Не создан временный файл. Включена прямая загрузка",failed:true,code:code)
+                if let cause { EventLog.shared.write(.download,"Причина ошибки временного файла",failed:true,code:cause) }
+                save()
+            }
+            schedule()
+            return
+        }
         if let url = task.originalRequest?.url, let host = url.host, retry || success {
             let parts = (task.taskDescription ?? "").components(separatedBy:":")
             let tried = parts.count == 3 ? Set(parts[2].components(separatedBy:",")) : Set([host])
             Routes.shared.report(url,success:success,prefer:success && tried.count > 1,epoch:Routes.shared.epoch)
-            if !success && permitted && submit(items[i].leaves[index].url,tag:tag,attempted:tried) { return }
+            if !success && permitted && submit(items[i].leaves[index].url,tag:tag,attempted:tried,direct:task is URLSessionDataTask) { return }
         }
         if success {
             items[i].done.insert(index)
@@ -408,6 +490,9 @@ final class Transfer:NSObject,URLSessionDownloadDelegate {
         }
         let chapter = items[i]
         if chapter.done.count + chapter.failures.count == chapter.leaves.count {
+            if chapter.complete && chapter.direct == true {
+                EventLog.shared.write(.download,"Прямая загрузка завершена, страниц",code:chapter.done.count)
+            }
             save()
             DownloadQueue.shared.wake()
         }

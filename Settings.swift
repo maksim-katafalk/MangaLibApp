@@ -110,6 +110,13 @@ struct OfflineView:View {
             if !chapter.complete {
                 ProgressView(value:Double(chapter.done.count),total:Double(max(1,chapter.leaves.count)))
                 Text("Загружено \(chapter.done.count) из \(chapter.leaves.count)").font(.caption)
+                if chapter.noSpace == true {
+                    Text("Не хватает места для записи. Освободите место и повторите попытку.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if chapter.direct == true && chapter.done.count + chapter.failures.count < chapter.leaves.count {
+                    Text("Прямая загрузка. Оставьте приложение открытым до завершения.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if !chapter.failures.isEmpty && !editing {
                     AccentButton("Повторить попытку (\(chapter.failures.count))") { shelf.retry(chapter) }.buttonStyle(.borderless).disabled(incognito)
                 }

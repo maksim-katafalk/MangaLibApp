@@ -66,6 +66,22 @@ build/RegressionProbes
 } > build/ServiceSubset.swift
 xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" -parse-as-library -DSYNC_TESTS -DRECOVERY_TESTS build/SyncTypes.swift ReaderData.swift ActivityData.swift LocalRecords.swift build/Probe*.swift build/ServiceSubset.swift RecoveryChecks.swift -o build/RecoveryProbes
 build/RecoveryProbes
+# Exercise the real queue, delegates and storage on macOS with synthetic responses.
+{
+  echo 'import SwiftUI'
+  echo 'import ImageIO'
+  sed -n '/^typealias Object/,/^}/p' Account.swift
+  sed -n '/^struct Book:/,/^}/p; /^struct Mark:/,/^}/p' MangaLib.swift
+  sed -n '/^struct SavedChapter:/,/^}/p; /^final class Transfer:/,/^}/p; /^@MainActor final class Shelf:/,/^}/p' Background.swift |
+    sed -e 's@static let root = URL.applicationSupportDirectory.*@static let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)@' \
+        -e '/config.sessionSendsLaunchEvents/d' \
+        -e 's@config.urlCache = nil@config.urlCache = nil; config.protocolClasses = [PageFixture.self]@' \
+        -e 's@r.httpShouldHandleCookies = false@r.httpShouldHandleCookies = false; r.setValue(direct ? "direct" : "system",forHTTPHeaderField:"X-Fixture")@'
+} > build/TransferTypes.swift
+grep -q 'URL.temporaryDirectory' build/TransferTypes.swift
+grep -q 'config.protocolClasses' build/TransferTypes.swift
+xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" -swift-version 5 -parse-as-library -DTRANSFER_TESTS build/TransferTypes.swift ReaderData.swift LocalRecords.swift Routes.swift BatchProgress.swift PageStream.swift TransferChecks.swift -o build/TransferProbes
+build/TransferProbes
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 ios=(xcrun --sdk iphoneos swiftc -sdk "$sdk" -swift-version 5 -parse-as-library -target arm64-apple-ios18.0 -O)
 "${ios[@]}" *.swift -o "$app/MangaLib"
@@ -80,7 +96,7 @@ cat > "$app/Info.plist" <<EOF
 <key>CFBundleName</key><string>MangaLib</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.9.12</string>
+<key>CFBundleShortVersionString</key><string>0.9.13</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
@@ -143,7 +159,7 @@ cat > build/Progress.plist <<EOF
 <key>CFBundleName</key><string>MangaLibProgress</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp.Progress</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleShortVersionString</key><string>0.9.12</string>
+<key>CFBundleShortVersionString</key><string>0.9.13</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 <key>MinimumOSVersion</key><string>18.0</string>
