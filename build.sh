@@ -84,10 +84,11 @@ xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" -swift-version 
 build/TransferProbes
 xcrun --sdk macosx swiftc -parse-as-library -DOLED_TESTS OLEDKeyboard.swift -o build/OLEDChecks
 build/OLEDChecks
-# Use only the temporary simulator on a GitHub-hosted Mac.
-if [[ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]]; then
+# Hosted workflows may run the simulator checks in a separate job.
+if [[ "${RUNNER_ENVIRONMENT:-}" = github-hosted && "${NAVIGATION_CHECKS:-inline}" != separate ]]; then
   python3 NavigationProbe.py
 fi
+echo 'Compiling MangaLib for iOS arm64'
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 ios=(xcrun --sdk iphoneos swiftc -sdk "$sdk" -swift-version 5 -parse-as-library -target arm64-apple-ios18.0 -O)
 "${ios[@]}" *.swift -o "$app/MangaLib"
