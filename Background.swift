@@ -281,7 +281,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
                 if !DownloadPolicy.compress || !Self.smallerCopy(source,location,file) {
                     let fs = FileManager.default
                     if fs.fileExists(atPath:file.path) {
-                        if !Self.validPage(file) { _ = try fs.replaceItemAt(file,withItemAt:location) }
+                        if !Self.validPage(file) { try Data(contentsOf:location,options:.mappedIfSafe).write(to:file,options:.atomic) }
                     } else { try fs.moveItem(at:location,to:file) }
                 }
                 success = true

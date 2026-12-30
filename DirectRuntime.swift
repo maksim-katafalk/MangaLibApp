@@ -38,6 +38,7 @@ import BackgroundTasks
             return
         }
         processing = job
+        expired = false
         endLease()
         job.expirationHandler = { [weak job] in
             Task { @MainActor in
@@ -114,6 +115,7 @@ import BackgroundTasks
         if foreground && expired { resetRetry(); expired = false }
         let enabled = pending && DownloadPolicy.background && !Privacy.isOn
         if !enabled {
+            if !pending { expired = false }
             if queued {
                 BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:LifeCycle.directID)
                 queued = false
