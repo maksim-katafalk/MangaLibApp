@@ -346,6 +346,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
     }
     #if TRANSFER_TESTS
     var activeOwner = 7
+    var probeIdle:Bool { running.isEmpty }
     #else
     private var activeOwner:Int { Service.main.owner }
     #endif

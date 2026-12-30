@@ -82,6 +82,7 @@ actor CoverCache {
 final class PageFixture:URLProtocol,@unchecked Sendable {
     static let lock = NSLock()
     static var gate = true
+    static var held = false
     static var firstCount = 0
     static let image = try! Data(contentsOf:URL(fileURLWithPath:"Icon.png"))
     override class func canInit(with request:URLRequest) -> Bool { true }
@@ -99,16 +100,20 @@ final class PageFixture:URLProtocol,@unchecked Sendable {
             client?.urlProtocol(self,didFailWithError:URLError(.cannotCreateFile))
             return
         }
-        let bytes = name == "bad.png" ? Data("<html>error</html>".utf8) : Self.image
-        let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",
-            headerFields:["Content-Type":"image/png","Content-Length":String(bytes.count)])!
-        client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
-        client?.urlProtocol(self,didLoad:Data(bytes.prefix(17)))
         let hold = Self.lock.withLock {
             if name == "first44.png" { Self.firstCount += 1 }
             return name == "hold44.png" && Self.gate
         }
-        if hold { return }
+        let bytes = name == "bad.png" ? Data("<html>error</html>".utf8) : Self.image
+        let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",
+            headerFields:["Content-Type":"image/png","Content-Length":String(hold ? 524288 : bytes.count)])!
+        client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+        client?.urlProtocol(self,didLoad:Data(bytes.prefix(17)))
+        if hold {
+            client?.urlProtocol(self,didLoad:Data(repeating:0,count:262144))
+            Self.lock.withLock { Self.held = true }
+            return
+        }
         client?.urlProtocol(self,didLoad:Data(bytes.dropFirst(17)))
         client?.urlProtocolDidFinishLoading(self)
     }
@@ -238,8 +243,16 @@ final class PageFixture:URLProtocol,@unchecked Sendable {
         app.applicationState = .background
         scheduler.denyNext = true
         defaults.set(true,forKey:"downloads.serial")
+        // Let all -3000 callbacks settle before allowing the serial retry.
+        // URLSession delivers the system callbacks in arbitrary order.
+        shelf.pathAvailable = false
         try add(9,["first44.png","hold44.png","last44.png"])
         let folder = shelf.items[0].folder
+        try await wait("Initial callbacks did not drain") { shelf.items[0].direct == true && shelf.probeIdle }
+        shelf.pathAvailable = true
+        shelf.schedule()
+        try await wait("First page did not finish") { shelf.items[0].done == [0] }
+        try await wait("Missing second page request") { PageFixture.lock.withLock { PageFixture.held } }
         try await wait("Failed to reach partial page") {
             shelf.items[0].done == [0] && (try? fs.contentsOfDirectory(atPath:folder.path))?.contains(where:{$0.hasSuffix(".part")}) == true
         }
@@ -266,9 +279,13 @@ final class PageFixture:URLProtocol,@unchecked Sendable {
         let repaired = try Data(contentsOf:broken)
         precondition(repaired == PageFixture.image && PageFixture.lock.withLock { PageFixture.firstCount == 1 })
         print("RESTORE truncated image detected, repaired without reloading good pages")
-        PageFixture.lock.withLock { PageFixture.gate = true }
+        PageFixture.lock.withLock { PageFixture.gate = true; PageFixture.held = false }
+        shelf.pathAvailable = false
         try add(10,["hold44.png","last44.png"])
         let other = shelf.items[0].folder
+        try await wait("Initial logout callbacks did not drain") { shelf.items[0].direct == true && shelf.probeIdle }
+        shelf.pathAvailable = true
+        shelf.schedule()
         try await wait("Transfer not started") {
             (try? fs.contentsOfDirectory(atPath:other.path))?.contains(where:{$0.hasSuffix(".part")}) == true
         }
