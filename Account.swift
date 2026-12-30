@@ -271,7 +271,7 @@ struct LoginPage: View {
             .frame(maxWidth: .infinity)
             .overlay(alignment: .top) {
                 if browser.loading {
-                    ProgressView().padding(10).background(.regularMaterial, in: Capsule()).allowsHitTesting(false)
+                    ProgressView().padding(10).appPanel(.regularMaterial, in: Capsule()).allowsHitTesting(false)
                 }
             }
             .alert("Вход прерван", isPresented: Binding(
@@ -444,6 +444,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         UserDefaults.standard.removeObject(forKey:"lastAccount")
         session = nil
         user = nil
+        if self === Service.main { DownloadQueue.shared.wake(self) }
         name = ""
         warning = nil
         folder = 0
@@ -574,6 +575,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         UserDefaults.standard.set(id,forKey:"lastAccount")
         connectionError = nil
         user = id
+        if self === Service.main { DownloadQueue.shared.wake(self) }
         let pictures = d["avatar"] as? Object
         avatar = (pictures?["url"] as? String ?? pictures?["default"] as? String ?? pictures?["thumbnail"] as? String).flatMap { $0.hasPrefix("https://") ? URL(string:$0) : nil }
         name = d["username"] as? String ?? "Профиль \(id)"

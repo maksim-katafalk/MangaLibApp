@@ -191,12 +191,14 @@ struct DownloadBatch:Codable,Identifiable {
                 self?.endLease()
             }
         }
+        let startedFor = service.owner
         Task {
             var staged = 0
             defer {
                 if staged > 0 { EventLog.shared.write(.download,"Передано в очередь iOS, глав",code:staged) }
                 running = false
                 endLease()
+                if startedFor != service.owner { wake(service) }
             }
             while storage.permitted && !expired {
                 let owner = service.owner

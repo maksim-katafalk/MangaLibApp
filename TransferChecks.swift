@@ -38,6 +38,7 @@ final class BGProcessingTaskRequest {
 @MainActor final class BGTaskScheduler {
     static let shared = BGTaskScheduler()
     var scheduled = false
+    var denyNext = false
     var launch:((BGTask)->Void)?
     func register(forTaskWithIdentifier:String,using queue:DispatchQueue?,launchHandler:@escaping (BGTask)->Void) -> Bool {
         launch = launchHandler
@@ -46,6 +47,7 @@ final class BGProcessingTaskRequest {
     func submit(_ request:BGProcessingTaskRequest) throws {
         precondition(request.identifier == LifeCycle.directID && request.requiresNetworkConnectivity && !request.requiresExternalPower)
         precondition(!scheduled)
+        if denyNext { denyNext = false; throw URLError(.timedOut) }
         scheduled = true
     }
     func cancel(taskRequestWithIdentifier:String) { scheduled = false }
@@ -78,6 +80,9 @@ actor CoverCache {
     func warm(_ urls:[URL],maxRequests:Int,wifi:Bool) {}
 }
 final class PageFixture:URLProtocol,@unchecked Sendable {
+    static let lock = NSLock()
+    static var gate = true
+    static var firstCount = 0
     static let image = try! Data(contentsOf:URL(fileURLWithPath:"Icon.png"))
     override class func canInit(with request:URLRequest) -> Bool { true }
     override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
@@ -99,6 +104,11 @@ final class PageFixture:URLProtocol,@unchecked Sendable {
             headerFields:["Content-Type":"image/png","Content-Length":String(bytes.count)])!
         client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
         client?.urlProtocol(self,didLoad:Data(bytes.prefix(17)))
+        let hold = Self.lock.withLock {
+            if name == "first44.png" { Self.firstCount += 1 }
+            return name == "hold44.png" && Self.gate
+        }
+        if hold { return }
         client?.urlProtocol(self,didLoad:Data(bytes.dropFirst(17)))
         client?.urlProtocolDidFinishLoading(self)
     }
@@ -224,6 +234,56 @@ final class PageFixture:URLProtocol,@unchecked Sendable {
         try await wait("Missing foreground recovery") { shelf.items[0].complete }
         precondition(!scheduler.scheduled && app.timer == nil)
         print("BACKGROUND denied assertion, privacy cancellation and foreground recovery passed")
+        app.granted = true
+        app.applicationState = .background
+        scheduler.denyNext = true
+        defaults.set(true,forKey:"downloads.serial")
+        try add(9,["first44.png","hold44.png","last44.png"])
+        let folder = shelf.items[0].folder
+        try await wait("Failed to reach partial page") {
+            shelf.items[0].done == [0] && (try? fs.contentsOfDirectory(atPath:folder.path))?.contains(where:{$0.hasSuffix(".part")}) == true
+        }
+        try await wait("Scheduler did not retry after denial") { scheduler.scheduled }
+        precondition(app.timer != nil)
+        app.timer?()
+        try await wait("Partial file not cleaned up") { (try? fs.contentsOfDirectory(atPath:folder.path)) == ["0"] }
+        precondition(shelf.items[0].done == [0] && shelf.items[0].failures.isEmpty)
+        PageFixture.lock.withLock { PageFixture.gate = false }
+        let resumed = scheduler.resume()
+        try await wait("Interrupted chapter failed to resume") { resumed.result != nil }
+        precondition(resumed.result == true && shelf.items[0].complete)
+        precondition(PageFixture.lock.withLock { PageFixture.firstCount == 1 })
+        print("RESUME scheduler retry, partial page interrupted, first page downloaded once, 3/3 finished")
+        let old = shelf.items[0]
+        let broken = SavedChapter.file(old.id,1)
+        try Data(PageFixture.image.prefix(17)).write(to:broken,options:.atomic)
+        let check = Shelf.inspect(old,skipping:[])
+        precondition(check.bad == [1] && check.valid == [0,2])
+        shelf.items[0].done = check.valid
+        shelf.items[0].failures = check.bad
+        shelf.retry(shelf.items[0])
+        try await wait("Retry did not replace corrupt file") { shelf.items[0].complete }
+        let repaired = try Data(contentsOf:broken)
+        precondition(repaired == PageFixture.image && PageFixture.lock.withLock { PageFixture.firstCount == 1 })
+        print("RESTORE truncated image detected, repaired without reloading good pages")
+        PageFixture.lock.withLock { PageFixture.gate = true }
+        try add(10,["hold44.png","last44.png"])
+        let other = shelf.items[0].folder
+        try await wait("Transfer not started") {
+            (try? fs.contentsOfDirectory(atPath:other.path))?.contains(where:{$0.hasSuffix(".part")}) == true
+        }
+        shelf.activeOwner = 0
+        shelf.schedule()
+        try await wait("Old account transfer not cancelled") { (try? fs.contentsOfDirectory(atPath:other.path))?.isEmpty == true }
+        precondition(!scheduler.scheduled && app.timer == nil && shelf.items[0].failures.isEmpty)
+        PageFixture.lock.withLock { PageFixture.gate = false }
+        shelf.schedule()
+        precondition(!scheduler.scheduled && app.timer == nil)
+        shelf.activeOwner = 7
+        shelf.schedule()
+        try await wait("Account resume") { shelf.items[0].complete }
+        precondition(app.started == app.ended && !scheduler.scheduled)
+        print("OWNER logout cancelled active transfer, resumed only for original profile")
     }
 }
 #endif

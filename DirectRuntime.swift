@@ -15,7 +15,13 @@ import BackgroundTasks
     private var expired = false
     private var queued = false
     private var registered = false
-    private var queueFailed = false
+    private var retry:Task<Void,Never>?
+    private var backoff = 2
+    private func resetRetry() {
+        retry?.cancel()
+        retry = nil
+        backoff = 2
+    }
 
     func register() {
         registered = BGTaskScheduler.shared.register(forTaskWithIdentifier:LifeCycle.directID,using:.main) { task in
@@ -26,7 +32,7 @@ import BackgroundTasks
 
     private func receive(_ job:BGProcessingTask) {
         queued = false
-        queueFailed = false
+        resetRetry()
         guard processing == nil,DownloadPolicy.background,!Privacy.isOn else {
             job.setTaskCompleted(success:false)
             return
@@ -74,20 +80,29 @@ import BackgroundTasks
         job.setTaskCompleted(success:success)
     }
     private func requestLater() {
-        guard registered,!queued,!queueFailed else { return }
+        guard registered,!queued,retry == nil else { return }
         let request = BGProcessingTaskRequest(identifier:LifeCycle.directID)
         request.requiresNetworkConnectivity = true
         request.requiresExternalPower = false
         do {
             try BGTaskScheduler.shared.submit(request)
             queued = true
+            resetRetry()
         } catch {
-            queueFailed = true
+            let delay = backoff
+            backoff = min(300,delay*2)
+            retry = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for:.seconds(delay)) } catch { return }
+                guard let self,!Task.isCancelled else { return }
+                self.retry = nil
+                Shelf.shared.schedule()
+            }
             EventLog.shared.write(.download,"Не удалось запланировать фоновое продолжение",error:error)
         }
     }
     private func expire() {
         expired = true
+        resetRetry()
         Shelf.shared.pauseDirect()
         if DownloadPolicy.background && !Privacy.isOn { requestLater() }
         EventLog.shared.write(.download,"Время прямой загрузки в фоне истекло. Очередь сохранена")
@@ -96,14 +111,14 @@ import BackgroundTasks
     }
 
     func permit(pending:Bool,connected:Bool,foreground:Bool) -> Bool {
-        if foreground { expired = false }
+        if foreground && expired { resetRetry(); expired = false }
         let enabled = pending && DownloadPolicy.background && !Privacy.isOn
         if !enabled {
             if queued {
                 BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:LifeCycle.directID)
                 queued = false
             }
-            queueFailed = false
+            resetRetry()
             if lease != .invalid { endLease() }
             finishJob(!pending)
             return foreground && pending && connected && !Privacy.isOn

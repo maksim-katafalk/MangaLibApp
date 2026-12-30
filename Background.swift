@@ -37,7 +37,10 @@ final class LifeCycle:NSObject,UIApplicationDelegate,UNUserNotificationCenterDel
         }
         let last = defaults.double(forKey:key+"statsLast")
         let now = Date().timeIntervalSince1970
-        let request = BGAppRefreshTaskRequest(identifier:statsID)
+        // Leave the single app-refresh slot to chapter alerts.
+        let request = BGProcessingTaskRequest(identifier:statsID)
+        request.requiresNetworkConnectivity = true
+        request.requiresExternalPower = false
         request.earliestBeginDate = Date(timeIntervalSince1970:StatsSchedule.due(last:last,now:now) ? now+900 : last+StatsSchedule.period)
         do { try scheduler.submit(request) }
         catch { EventLog.shared.write(.sync,"Фоновый обмен со статистикой не запланирован",error:error) }
@@ -50,7 +53,8 @@ final class LifeCycle:NSObject,UIApplicationDelegate,UNUserNotificationCenterDel
         guard !Privacy.isOn, UserDefaults.standard.bool(forKey:"chapterAlerts") else { return }
         let request = BGAppRefreshTaskRequest(identifier:refreshID)
         request.earliestBeginDate = Date(timeIntervalSinceNow:2*3600)
-        try? scheduler.submit(request)
+        do { try scheduler.submit(request) }
+        catch { EventLog.shared.write(.alerts,"Не удалось запланировать проверку глав",error:error) }
     }
     func application(_ application:UIApplication, didFinishLaunchingWithOptions options:[UIApplication.LaunchOptionsKey:Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
@@ -220,6 +224,18 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
         return (key,index)
     }
     // Work on the serial delegate queue, retaining the original on any failure.
+    // A numeric filename alone is not proof of a usable offline page.
+    static func validPage(_ file:URL) -> Bool {
+        autoreleasepool {
+            guard let source = CGImageSourceCreateWithURL(file as CFURL,nil),
+                  CGImageSourceGetCount(source) > 0,
+                  CGImageSourceGetStatus(source) == .statusComplete else { return false }
+            let options:[CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
+                kCGImageSourceThumbnailMaxPixelSize:32,kCGImageSourceShouldCacheImmediately:true]
+            return CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) != nil &&
+                CGImageSourceGetStatusAtIndex(source,0) == .statusComplete
+        }
+    }
     private static func smallerCopy(_ source:CGImageSource,_ original:URL,_ file:URL) -> Bool {
         guard CGImageSourceGetCount(source) == 1,
               let props = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
@@ -263,11 +279,14 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
             validImage = true
             do {
                 if !DownloadPolicy.compress || !Self.smallerCopy(source,location,file) {
-                    try FileManager.default.moveItem(at:location,to:file)
+                    let fs = FileManager.default
+                    if fs.fileExists(atPath:file.path) {
+                        if !Self.validPage(file) { _ = try fs.replaceItemAt(file,withItemAt:location) }
+                    } else { try fs.moveItem(at:location,to:file) }
                 }
                 success = true
             } catch {
-                success = FileManager.default.fileExists(atPath:file.path)
+                success = Self.validPage(file)
                 if !success { storageError = error }
             }
         }
@@ -325,6 +344,20 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
     private var directConnected:Bool {
         pathAvailable != false && (!DownloadPolicy.wifiOnly || wireless)
     }
+    #if TRANSFER_TESTS
+    var activeOwner = 7
+    #else
+    private var activeOwner:Int { Service.main.owner }
+    #endif
+    private func stopInactiveTransfers() {
+        let owner = activeOwner
+        let live = Set(items.lazy.filter { $0.owner == owner }.map(\.id))
+        for (tag,task) in running {
+            if let (key,_) = Transfer.decode(task),live.contains(key) { continue }
+            running.removeValue(forKey:tag)
+            task.cancel()
+        }
+    }
     func pauseDirect() {
         guard restored else { return }
         for (tag,task) in running where task is URLSessionDataTask {
@@ -360,25 +393,46 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
                 for task in tasks {
                     guard let (key,j) = Transfer.decode(task),
                           let item = items.first(where:{$0.id == key}), item.leaves.indices.contains(j),
-                          !item.done.contains(j), task.state != .completed, task.state != .canceling else { continue }
+                          item.owner == activeOwner, !item.done.contains(j),
+                          task.state != .completed, task.state != .canceling else { task.cancel(); continue }
                     running["\(key.uuidString):\(j)"] = task
                 }
             }
-            for i in items.indices {
+            // Run ImageIO outside the main actor. Merge by UUID, since downloads
+            // may finish and the user may remove chapters while we are checking.
+            for snapshot in items {
+                if snapshot.direct == true { PageStream.removeInterrupted(in:snapshot.folder) }
+                let skip = Set(snapshot.leaves.indices.filter { running["\(snapshot.id.uuidString):\($0)"] != nil })
+                let result = await Task.detached(priority:.utility) {
+                    Self.inspect(snapshot,skipping:skip)
+                }.value
+                guard let i = items.firstIndex(where:{$0.id == snapshot.id}) else { continue }
                 var chapter = items[i]
-                if chapter.direct == true { PageStream.removeInterrupted(in:chapter.folder) }
-                for j in chapter.leaves.indices {
-                    if fs.fileExists(atPath:SavedChapter.file(chapter.id,j).path) {
+                for j in snapshot.leaves.indices where !skip.contains(j) {
+                    if chapter.done.contains(j) != snapshot.done.contains(j) || chapter.failures.contains(j) != snapshot.failures.contains(j) { continue }
+                    if result.valid.contains(j) {
                         chapter.done.insert(j)
                         chapter.failures.remove(j)
-                    } else if chapter.done.remove(j) != nil { chapter.failures.insert(j) }
+                    } else if chapter.done.remove(j) != nil || result.bad.contains(j) {
+                        chapter.failures.insert(j)
+                    }
                 }
+                if !result.bad.isEmpty { EventLog.shared.write(.download,"Повреждённых страниц при проверке",failed:true,code:result.bad.count) }
                 items[i] = chapter
             }
             if !items.isEmpty { save() }
             restored = true
             DownloadQueue.shared.wake()
         }
+    }
+    nonisolated static func inspect(_ chapter:SavedChapter,skipping:Set<Int>) -> (valid:Set<Int>,bad:Set<Int>) {
+        var valid = Set<Int>(), bad = Set<Int>()
+        for j in chapter.leaves.indices where !skipping.contains(j) {
+            let file = SavedChapter.file(chapter.id,j)
+            guard FileManager.default.fileExists(atPath:file.path) else { continue }
+            if Transfer.validPage(file) { valid.insert(j) } else { bad.insert(j) }
+        }
+        return (valid,bad)
     }
     @discardableResult private func save() -> Bool {
         do { try index.save(items); return true }
@@ -414,10 +468,12 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
         DownloadQueue.shared.wake()
     }
     func schedule() {
+        stopInactiveTransfers()
         guard restored else { return }
+        let owner = activeOwner
         let allowed = permitted
         let foreground = UIApplication.shared.applicationState != .background
-        let pending = items.contains { $0.direct == true && $0.done.count + $0.failures.count < $0.leaves.count }
+        let pending = items.contains { $0.owner == owner && $0.direct == true && $0.done.count + $0.failures.count < $0.leaves.count }
         let directAllowed = DirectRuntime.shared.permit(pending:pending,connected:directConnected,foreground:foreground)
         for task in running.values {
             let direct = task is URLSessionDataTask
@@ -428,7 +484,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
         guard allowed else { return }
         let parallel = DownloadPolicy.parallel || DownloadPolicy.background
         var slots = (DownloadPolicy.parallel ? 3 : 1) - running.values.filter { $0 is URLSessionDataTask }.count
-        for chapter in items.reversed() where !chapter.complete {
+        for chapter in items.reversed() where chapter.owner == owner && !chapter.complete {
             let direct = chapter.direct == true
             if direct && (!directAllowed || slots <= 0) { continue }
             for j in chapter.leaves.indices where !chapter.done.contains(j) && !chapter.failures.contains(j) {
@@ -471,6 +527,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
         running.removeValue(forKey:tag)
         defer { if task is URLSessionDataTask || (!DownloadPolicy.parallel && !DownloadPolicy.background) { schedule() } }
         guard let i = items.firstIndex(where:{$0.id == key}),items[i].leaves.indices.contains(index), !items[i].done.contains(index) else { return }
+        guard items[i].owner == activeOwner else { return }
         if full {
             let missing = Set(items[i].leaves.indices).subtracting(items[i].done)
             items[i].noSpace = true

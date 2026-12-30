@@ -139,7 +139,7 @@ struct CatalogSearch:View {
                     }
                 }
                 .padding(.horizontal,13).frame(minHeight:42)
-                .background(.thinMaterial,in:Capsule())
+                .appPanel(.thinMaterial,in:Capsule())
                 filterButton
                 Menu {
                     Picker("Отображение поиска",selection:Binding(get:{rows ? 1 : columns},set:{ n in
@@ -168,7 +168,7 @@ struct CatalogSearch:View {
                     Button { query = ""; focused = true } label: {
                         Image(systemName:"chevron.left").font(.system(size:18,weight:.semibold))
                             .foregroundStyle(.tint).frame(width:40,height:40)
-                            .background(.thinMaterial,in:Circle())
+                            .appPanel(.thinMaterial,in:Circle())
                             .overlay(Circle().strokeBorder(.primary.opacity(0.13),lineWidth:0.7))
                             .frame(width:44,height:44)
                     }.accessibilityLabel("К новому поиску")

@@ -69,7 +69,21 @@ private struct AppPanel<S:ShapeStyle>:ViewModifier {
         content.background(oled ? AnyShapeStyle(Color.black) : AnyShapeStyle(standard))
     }
 }
+private struct ShapedPanel<S:ShapeStyle,B:InsettableShape>:ViewModifier {
+    @Environment(\.appOLED) private var oled
+    let style:S
+    let shape:B
+    func body(content:Content) -> some View {
+        content.background(oled ? AnyShapeStyle(Color.black) : AnyShapeStyle(style),in:shape)
+            .overlay {
+                if oled { shape.strokeBorder(.white.opacity(0.18),lineWidth:0.7).allowsHitTesting(false) }
+            }
+    }
+}
 extension View {
+    func appPanel<S:ShapeStyle,B:InsettableShape>(_ style:S,in shape:B) -> some View {
+        modifier(ShapedPanel(style:style,shape:shape))
+    }
     func oledSurface(plain:Bool = false) -> some View { modifier(OLEDSurface(plain:plain)) }
     func appCard(_ radius:CGFloat,enabled:Bool = true) -> some View { modifier(AppCard(radius:radius,enabled:enabled)) }
     func appPanel<S:ShapeStyle>(_ style:S) -> some View { modifier(AppPanel(standard:style)) }

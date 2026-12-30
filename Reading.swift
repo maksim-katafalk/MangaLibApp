@@ -910,7 +910,7 @@ struct Reader:View {
                            measure:scrollTiming && !incognito,changed:change,traversed:traversed,reachedEnd:reachedEnd,tap:{bars.toggle()},request:requestEdge)
                     .id(mode).ignoresSafeArea()
             }
-            if loading || checkingFirst { ProgressView().padding(20).background(.regularMaterial,in:Capsule()) }
+            if loading || checkingFirst { ProgressView().padding(20).appPanel(.regularMaterial,in:Capsule()) }
             if leaves.isEmpty && !loading, let e = edition {
                 VStack(spacing:18) {
                     Text(problem ?? "Нет страниц").multilineTextAlignment(.center)
@@ -992,7 +992,7 @@ struct Reader:View {
                 .foregroundStyle(Accent.color(accent)).fixedSize()
             if arrows { chapterButton(e,mode == 2 ? -1 : 1) }
         }.padding(.horizontal,arrows ? 6 : 16)
-            .background(.regularMaterial,in:Capsule()).padding(.horizontal,16).padding(.bottom,5).disabled(adding)
+            .appPanel(.regularMaterial,in:Capsule()).padding(.horizontal,16).padding(.bottom,5).disabled(adding)
     }
     private func chapterButton(_ e:Edition,_ delta:Int) -> some View {
         let target = e.neighbor(delta,in:list)
@@ -1005,7 +1005,7 @@ struct Reader:View {
     var controls:some View {
         VStack {
             if !leaves.isEmpty, let note = problem ?? writer.note {
-                Text(note).font(.footnote).padding(10).background(.regularMaterial,in:RoundedRectangle(cornerRadius:12)).padding(.horizontal)
+                Text(note).font(.footnote).padding(10).appPanel(.regularMaterial,in:RoundedRectangle(cornerRadius:12)).padding(.horizontal)
             }
             Spacer()
             if filter, !hidden.isEmpty {
