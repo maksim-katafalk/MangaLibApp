@@ -209,7 +209,7 @@ struct Contents:View {
                 Button { showingQueue = true } label: { Label("Загрузки",systemImage:"arrow.down.circle") }.buttonStyle(.borderless)
             }
         }.frame(maxWidth:.infinity,alignment:.leading).padding(14)
-            .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:15)).listRowSeparator(.hidden)
+            .appCard(15).listRowSeparator(.hidden)
     }
     func start(_ entry:Edition,_ from:Spot? = nil) {
         let saved = incognito ? nil : Spot.read(key+".\(entry.id)")
@@ -401,7 +401,7 @@ struct Contents:View {
             }.buttonStyle(.plain)
             downloadState(e)
         }.padding(card ? 11 : 0)
-        .background(card ? Color(uiColor:.secondarySystemBackground) : Color.clear,in:RoundedRectangle(cornerRadius:14))
+        .appCard(14,enabled:card)
         .listRowInsets(EdgeInsets(top:compact ? 2 : 5,leading:18,bottom:compact ? 2 : 5,trailing:18))
         .listRowSeparator(card ? .hidden : .visible)
         .swipeActions(edge:.trailing,allowsFullSwipe:false) {
@@ -413,7 +413,7 @@ struct Contents:View {
 
     var body:some View {
         NavigationStack {
-            List {
+            AppList {
                 if let connectionMessage { warning(connectionMessage) }
                 if filter.isEmpty {
                     info
@@ -440,7 +440,7 @@ struct Contents:View {
                         ForEach(choices) { e in row(e) }
                     } header: { listHeader }
                 }
-            }.listStyle(.plain).scrollContentBackground(.hidden).background(Color(uiColor:.systemBackground))
+            }.listStyle(.plain).oledSurface(plain:true)
             .searchable(text:$filter,prompt:"Номер главы или команда")
             .navigationTitle("О тайтле").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -552,6 +552,7 @@ struct Reader:View {
     @State private var checkpoint = ScrollCheckpoint()
     @State private var lastRead:Spot?
     @State private var ready = false
+    @Environment(\.appOLED) private var oled
     @AppStorage("reader.background") private var paper = 0
     @AppStorage("reader.gap") private var gap = 0
     @AppStorage("reader.tapEdges") private var edges = false
@@ -898,11 +899,12 @@ struct Reader:View {
         }
     }
     @ViewBuilder private var readerSurface:some View {
+        let canvasColor:UIColor = oled && paper == 0 ? .black : PaperColor.resolve(paper)
         ZStack {
-            Color(uiColor:PaperColor.resolve(paper)).ignoresSafeArea()
+            Color(uiColor:canvasColor).ignoresSafeArea()
             if !leaves.isEmpty,!checkingFirst {
                 PageCanvas(chapters:chapters,before:before,after:after,filter:filter,hints:stream.hints,
-                           mode:mode,start:spot,jump:jump,background:PaperColor.resolve(paper),
+                           mode:mode,start:spot,jump:jump,background:canvasColor,
                            gap:mode == 0 ? CGFloat(min(16,max(0,gap))) : 0,
                            tapEdges:edges,allowDown:!noBackSwipe,revision:api.online == true ? api.network.revision : 0,
                            measure:scrollTiming && !incognito,changed:change,traversed:traversed,reachedEnd:reachedEnd,tap:{bars.toggle()},request:requestEdge)

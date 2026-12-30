@@ -129,7 +129,7 @@ struct Diagnostics:View {
         copied = true
     }
     var body:some View {
-        List {
+        AppList {
             Section {
                 rows(connection)
                 if checking { ProgressView("Проверка…") }

@@ -206,9 +206,9 @@ struct LibraryView:View {
     }
     private var filters:some View {
         NavigationStack {
-            Form {
+            AppForm {
                 Section {
-                    TextField("Название тайтла",text:$query).autocorrectionDisabled()
+                    TextField("Название тайтла",text:$query).appInput("mangalib.input.filter").autocorrectionDisabled()
                     Picker("Подборка",selection:$filter) {
                         Text("Все").tag(0)
                         Text("Отслеживаемые").tag(1)
@@ -376,7 +376,7 @@ struct LibraryView:View {
                     following.acknowledge(api.owner,selection); finish()
                 }.disabled(privacy)
             } label: { Label("Действия",systemImage:"ellipsis.circle") }.disabled(selection.isEmpty)
-        }.font(.subheadline.bold()).padding().background(.bar)
+        }.font(.subheadline.bold()).padding().appPanel(.bar)
     }
     @ViewBuilder private func controls(_ total:Int) -> some View {
         AccentSegments("Раздел",selection:$downloaded,items:[("Все",false),("Скачанные",true)]).disabled(editing)
@@ -447,7 +447,7 @@ struct LibraryView:View {
                     AccentButton("Загрузить ещё") { api.perform { try await api.load(api.folder,append:true) } }.frame(maxWidth:.infinity)
                 }
             }.padding(.horizontal,16).padding(.vertical,10)
-        }.background(Color(uiColor:.systemBackground)).oledSurface().navigationTitle("Библиотека")
+        }.oledSurface(plain:true).navigationTitle("Библиотека")
         .toolbar {
             ToolbarItemGroup(placement:.topBarTrailing) {
                 if editing { AccentButton("Готово") { finish() } }
@@ -491,7 +491,7 @@ private struct UpdatesView:View {
         let list = following.entries.filter{$0.owner == api.owner && $0.count > 0}
             .sorted{($0.checkedAt ?? .distantPast) > ($1.checkedAt ?? .distantPast)}
         NavigationStack {
-            List {
+            AppList {
                 NavigationLink { Watchlist() } label: { AccentRow("Отслеживаемые",systemImage:"bell") }
                 if privacy { Text("Проверка обновлений приостановлена в приватном режиме.").foregroundStyle(.secondary) }
                 else if following.checking { ProgressView("Проверяем главы…") }

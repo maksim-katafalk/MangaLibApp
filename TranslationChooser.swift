@@ -9,7 +9,7 @@ struct TranslationChooser:View {
     @Environment(\.dismiss) private var dismiss
     var body:some View {
         NavigationStack {
-            List {
+            AppList {
                 Section {
                     Button { apply([]) } label: {
                         AccentRow("Автоматически",systemImage:picks.isEmpty ? "checkmark.circle.fill" : "circle")

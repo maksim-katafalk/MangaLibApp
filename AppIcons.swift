@@ -204,7 +204,7 @@ struct IconPicker:View {
         let reason = restriction
         let locked = reason != nil
         let selection = locked ? Color.secondary : Accent.color(accent)
-        List {
+        AppList {
             Section {
             ForEach(palettes.indices,id:\.self) { i in
                 let entry = palettes[i]

@@ -80,8 +80,10 @@ build/RecoveryProbes
 } > build/TransferTypes.swift
 grep -q 'URL.temporaryDirectory' build/TransferTypes.swift
 grep -q 'config.protocolClasses' build/TransferTypes.swift
-xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" -swift-version 5 -parse-as-library -DTRANSFER_TESTS build/TransferTypes.swift ReaderData.swift LocalRecords.swift Routes.swift BatchProgress.swift PageStream.swift TransferChecks.swift -o build/TransferProbes
+xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" -swift-version 5 -parse-as-library -DTRANSFER_TESTS build/TransferTypes.swift ReaderData.swift LocalRecords.swift Routes.swift BatchProgress.swift PageStream.swift DirectRuntime.swift TransferChecks.swift -o build/TransferProbes
 build/TransferProbes
+xcrun --sdk macosx swiftc -parse-as-library -DOLED_TESTS OLEDKeyboard.swift -o build/OLEDChecks
+build/OLEDChecks
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 ios=(xcrun --sdk iphoneos swiftc -sdk "$sdk" -swift-version 5 -parse-as-library -target arm64-apple-ios18.0 -O)
 "${ios[@]}" *.swift -o "$app/MangaLib"
@@ -96,14 +98,14 @@ cat > "$app/Info.plist" <<EOF
 <key>CFBundleName</key><string>MangaLib</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.9.13</string>
+<key>CFBundleShortVersionString</key><string>0.9.14</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 <key>MinimumOSVersion</key><string>18.0</string>
-<key>UIBackgroundModes</key><array><string>fetch</string></array>
-<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>io.github.maksim-katafalk.MangaLibApp.updates</string><string>io.github.maksim-katafalk.MangaLibApp.statistics</string></array>
+<key>UIBackgroundModes</key><array><string>fetch</string><string>processing</string></array>
+<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>io.github.maksim-katafalk.MangaLibApp.updates</string><string>io.github.maksim-katafalk.MangaLibApp.statistics</string><string>io.github.maksim-katafalk.MangaLibApp.direct</string></array>
 <key>NSSupportsLiveActivities</key><true/>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>mangalibapp</string></array></dict></array>
 <key>UIApplicationShortcutItems</key><array>
@@ -159,7 +161,7 @@ cat > build/Progress.plist <<EOF
 <key>CFBundleName</key><string>MangaLibProgress</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp.Progress</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleShortVersionString</key><string>0.9.13</string>
+<key>CFBundleShortVersionString</key><string>0.9.14</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 <key>MinimumOSVersion</key><string>18.0</string>

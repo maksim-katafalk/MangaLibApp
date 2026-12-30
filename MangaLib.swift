@@ -215,7 +215,7 @@ struct Editor: View {
     }
     var body: some View {
         NavigationStack {
-            Form {
+            AppForm {
                 Section { Text(book.title).font(.title2.bold())
                     if let url = URL(string:"https://mangalib.org/ru/manga/"+book.id) { WebLink("Открыть на сайте",destination:url) }
                 }

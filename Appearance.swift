@@ -137,7 +137,7 @@ struct LayoutOptions:View {
     var color:Color { Accent.color(accent) }
     var selected:Int { rows ? 1 : columns }
     var body:some View {
-        List {
+        AppList {
             if chapters {
                 Section {
                     ForEach(0..<3,id:\.self) { i in
@@ -322,7 +322,7 @@ struct ReadingLayoutOptions:View {
         }.buttonStyle(.plain).accessibilityLabel(Self.name(i)).accessibilityAddTraits(mode == i ? .isSelected : [])
     }
     var body:some View {
-        List {
+        AppList {
             Section {
                 let stack = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing:20)) : AnyLayout(HStackLayout(alignment:.top,spacing:6))
                 stack { ForEach(0..<3,id:\.self) { i in choice(i) } }.padding(.vertical,10)
@@ -384,42 +384,6 @@ struct WindowAccent:UIViewRepresentable {
         uiView.lastScheme = scheme
         uiView.accent = UIColor(Accent.color(index)).resolvedColor(with:traits)
         DispatchQueue.main.async { [weak uiView] in uiView?.apply() }
-    }
-}
-
-private struct OLEDSurface:ViewModifier {
-    @AppStorage("debug.oled") private var oled = false
-    @AppStorage("accent") private var accent = Accent.standard
-    func body(content:Content) -> some View {
-        content.tint(Accent.color(accent)).scrollContentBackground(oled ? .hidden : .automatic)
-            .background { if oled { Color.black.ignoresSafeArea() } }
-    }
-}
-extension View {
-    func oledSurface() -> some View { modifier(OLEDSurface()) }
-}
-struct KeyboardStyle:ViewModifier {
-    @AppStorage("debug.keyboard") private var dark = false
-    @AppStorage("debug.oled") private var oled = false
-    @AppStorage("accent") private var accent = Accent.standard
-    func body(content:Content) -> some View {
-        content
-            .onReceive(NotificationCenter.default.publisher(for:UITextField.textDidBeginEditingNotification)) { note in
-                guard let field = note.object as? UITextField,!field.isSecureTextEntry else { return }
-                let appearance:UIKeyboardAppearance = dark || oled ? .dark : .default
-                if field.keyboardAppearance != appearance {
-                    field.keyboardAppearance = appearance
-                    field.reloadInputViews()
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for:UITextView.textDidBeginEditingNotification)) { note in
-                guard let field = note.object as? UITextView else { return }
-                let appearance:UIKeyboardAppearance = dark || oled ? .dark : .default
-                if field.keyboardAppearance != appearance {
-                    field.keyboardAppearance = appearance
-                    field.reloadInputViews()
-                }
-            }
     }
 }
 

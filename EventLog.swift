@@ -125,7 +125,7 @@ struct LogView:View {
         let mode = settings.integer(forKey:"reader.mode")
         let flags = "Режим \(mode) · OCR \(settings.bool(forKey:"hideCredits")) · предзагрузка \(!settings.bool(forKey:"reader.noPrefetch")) · акцент \(settings.integer(forKey:"accent"))"
         let output = LogBuffer.report(rows,header:summary + "\n" + flags)
-        List {
+        AppList {
             Section {
                 Toggle("Вести журнал",isOn:Binding(get:{!disabled},set:{enabled in
                     disabled = !enabled

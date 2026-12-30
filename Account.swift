@@ -342,6 +342,7 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         let old = network
         network.update(available,force:force || wifi != wasWiFi)
         wasWiFi = wifi
+        Shelf.shared.pathAvailable = available
         Shelf.shared.wireless = wifi
         guard network.revision != old.revision else { return }
         Routes.shared.reset()

@@ -56,7 +56,7 @@ struct BulletinList:View {
     @EnvironmentObject private var api:Service
     @ObservedObject var store:BulletinStore
     var body:some View {
-        List {
+        AppList {
             if api.online == false { Label(ConnectionNotice.offline,systemImage:"wifi.slash").font(.footnote) }
             else if let problem = store.errorText {
                 Text(problem)

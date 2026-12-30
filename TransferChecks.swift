@@ -6,8 +6,60 @@ import Foundation
     enum State { case active,background }
     static let shared = UIApplication()
     var applicationState:State = .active
+    var granted = true
+    var timer:(()->Void)?
+    var started = 0, ended = 0
+    func beginBackgroundTask(withName:String,expirationHandler:@escaping ()->Void) -> UIBackgroundTaskIdentifier {
+        guard granted else { return .invalid }
+        precondition(timer == nil)
+        timer = expirationHandler
+        started += 1
+        return .active
+    }
+    func endBackgroundTask(_ id:UIBackgroundTaskIdentifier) {
+        precondition(timer != nil && id == .active)
+        timer = nil
+        ended += 1
+    }
 }
-@MainActor enum LifeCycle { static var finish:[String:()->Void] = [:] }
+enum UIBackgroundTaskIdentifier { case invalid,active }
+class BGTask {
+    var expirationHandler:(()->Void)?
+    var result:Bool?
+    func setTaskCompleted(success:Bool) { precondition(result == nil); result = success }
+}
+final class BGProcessingTask:BGTask {}
+final class BGProcessingTaskRequest {
+    let identifier:String
+    var requiresNetworkConnectivity = false
+    var requiresExternalPower = true
+    init(identifier:String) { self.identifier = identifier }
+}
+@MainActor final class BGTaskScheduler {
+    static let shared = BGTaskScheduler()
+    var scheduled = false
+    var launch:((BGTask)->Void)?
+    func register(forTaskWithIdentifier:String,using queue:DispatchQueue?,launchHandler:@escaping (BGTask)->Void) -> Bool {
+        launch = launchHandler
+        return true
+    }
+    func submit(_ request:BGProcessingTaskRequest) throws {
+        precondition(request.identifier == LifeCycle.directID && request.requiresNetworkConnectivity && !request.requiresExternalPower)
+        precondition(!scheduled)
+        scheduled = true
+    }
+    func cancel(taskRequestWithIdentifier:String) { scheduled = false }
+    func resume() -> BGProcessingTask {
+        precondition(scheduled)
+        scheduled = false
+        let job = BGProcessingTask()
+        launch!(job)
+        return job
+    }
+}
+@MainActor enum LifeCycle {
+    static let directID = "test.direct"
+    static var finish:[String:()->Void] = [:] }
 @MainActor final class EventLog {
     enum Area { case download }
     static let shared = EventLog()
@@ -70,6 +122,7 @@ final class PageFixture:URLProtocol,@unchecked Sendable {
         for key in ["downloads.serial","downloads.wifi","downloads.compress","privateReading"] {
             defaults.set(false,forKey:key)
         }
+        DirectRuntime.shared.register()
         Transfer.shared.backgrounds = []
         let shelf = Shelf.shared
         try await wait("Shelf restoration") { shelf.restored }
@@ -123,6 +176,54 @@ final class PageFixture:URLProtocol,@unchecked Sendable {
         try await wait("ENOSPC not surfaced") { shelf.items[0].noSpace == true }
         precondition(shelf.items[0].failures.count == 2 && shelf.items[0].direct != true)
         print("DOWNLOAD serial queue, invalid images, repeated error, interrupted file cleanup and ENOSPC passed")
+        let app = UIApplication.shared
+        let scheduler = BGTaskScheduler.shared
+        precondition(app.started == 0 && !scheduler.scheduled)
+        defaults.set(false,forKey:"downloads.foreground")
+        defaults.set(false,forKey:"downloads.serial")
+        shelf.pathAvailable = true
+        // Model the system -3000 callback after the user has left the app.
+        Transfer.shared.backgrounds = Transfer.shared.foregrounds + Transfer.shared.foregrounds
+        try add(6,(1...31).map { "\($0).png" })
+        app.applicationState = .background
+        try await wait("Failed to complete in background") { shelf.items[0].complete }
+        precondition(app.started == 1 && app.ended == 1 && !scheduler.scheduled)
+        precondition(shelf.items[0].done.count == 31)
+        print("BACKGROUND 31/31 fallback pages completed while in background, single assertion released")
+        // Hold connectivity to make expiration deterministic before the first byte.
+        shelf.pathAvailable = false
+        try add(7,(1...26).map { "\($0).png" })
+        try await wait("Missing queued retry") { shelf.items[0].direct == true && scheduler.scheduled }
+        precondition(app.timer == nil && shelf.items[0].done.isEmpty)
+        defaults.set(true,forKey:"downloads.wifi")
+        shelf.pathAvailable = true
+        shelf.wireless = false
+        shelf.schedule()
+        precondition(app.timer == nil)
+        shelf.wireless = true
+        shelf.schedule()
+        precondition(app.timer != nil)
+        app.timer?()
+        shelf.schedule()
+        precondition(app.timer == nil && scheduler.scheduled && shelf.items[0].failures.isEmpty)
+        let job = scheduler.resume()
+        try await wait("Scheduled resume did not finish") { job.result != nil }
+        precondition(job.result == true && shelf.items[0].complete && !scheduler.scheduled)
+        precondition(app.started == app.ended && app.timer == nil)
+        print("BACKGROUND Wi-Fi gate, expiration, scheduled network resume 26/26 and cleanup passed")
+        app.granted = false
+        try add(8,["one.png"])
+        try await wait("Missing request after denial") { scheduler.scheduled }
+        precondition(shelf.items[0].done.isEmpty && app.timer == nil)
+        defaults.set(true,forKey:"privateReading")
+        shelf.schedule()
+        precondition(!scheduler.scheduled && shelf.items[0].done.isEmpty)
+        defaults.set(false,forKey:"privateReading")
+        app.applicationState = .active
+        shelf.schedule()
+        try await wait("Missing foreground recovery") { shelf.items[0].complete }
+        precondition(!scheduler.scheduled && app.timer == nil)
+        print("BACKGROUND denied assertion, privacy cancellation and foreground recovery passed")
     }
 }
 #endif

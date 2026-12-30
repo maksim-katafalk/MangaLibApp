@@ -186,7 +186,7 @@ private struct NewsReader:View {
                 if model.busy { ProgressView().frame(maxWidth:.infinity) }
             }.padding(.horizontal,20).padding(.bottom,24)
         }
-        .navigationTitle("Новости сайта").navigationBarTitleDisplayMode(.inline).tint(Accent.color(accent))
+        .oledSurface(plain:true).navigationTitle("Новости сайта").navigationBarTitleDisplayMode(.inline).tint(Accent.color(accent))
         .toolbar { ToolbarItem(placement:.topBarTrailing) { ShareLink(item:item.link,subject:Text(item.title)) { AccentRow("Поделиться",systemImage:"square.and.arrow.up").labelStyle(.iconOnly) } } }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge:.bottom,spacing:0) {
@@ -286,7 +286,7 @@ private struct NewsReader:View {
                 }.font(.footnote)
             }
             HStack(alignment:.bottom,spacing:12) {
-                TextField("Комментарий",text:$draft,axis:.vertical).lineLimit(1...5)
+                TextField("Комментарий",text:$draft,axis:.vertical).appInput("mangalib.input.comment").lineLimit(1...5)
                     .focused($typing).disabled(model.sending)
                     .padding(.horizontal,14).padding(.vertical,10)
                     .background(Color.primary.opacity(0.08),in:RoundedRectangle(cornerRadius:20))
@@ -302,7 +302,7 @@ private struct NewsReader:View {
                     .disabled(!canAct || draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                     .accessibilityLabel("Отправить комментарий")
             }
-        }.padding(.horizontal).padding(.vertical,9).background(.bar)
+        }.padding(.horizontal).padding(.vertical,9).appPanel(.bar)
     }
 }
 

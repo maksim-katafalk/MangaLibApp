@@ -92,9 +92,9 @@ struct SyncPanel:View {
     }
     private var setup:some View {
         NavigationStack {
-            Form {
+            AppForm {
                 Section {
-                    TextField("Client ID",text:$draft,axis:.vertical)
+                    TextField("Client ID",text:$draft,axis:.vertical).appInput("mangalib.input.client")
                         .textInputAutocapitalization(.never).autocorrectionDisabled().font(.callout.monospaced())
                         .onChange(of:draft) { _,_ in setupError = false }
                     if setupError {
@@ -144,7 +144,7 @@ struct SyncPanel:View {
         return f.date(from:value)?.formatted(date:.long,time:.omitted) ?? value
     }
     private var saved:some View {
-        List {
+        AppList {
             if !availableVersions.isEmpty {
                 Section {
                     ForEach(availableVersions,id:\.self) { name in
@@ -177,7 +177,7 @@ struct SyncPanel:View {
         }
     }
     var body:some View {
-        Form {
+        AppForm {
             Section {
                 Toggle("Синхронизация",isOn:$enabled)
                 if enabled {

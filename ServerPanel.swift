@@ -111,7 +111,7 @@ struct ServerPanel:View {
         }.buttonStyle(.plain).accessibilityAddTraits(manual == host ? .isSelected : [])
     }
     var body:some View {
-        List {
+        AppList {
             Section {
                 option("","Авто")
                 option(Pool.api.hosts[0],"Основной")
@@ -201,7 +201,7 @@ struct OfflineInspector:View {
         return (count,broken)
     }
     var body:some View {
-        List {
+        AppList {
             Section {
                 AccentValue("Обложки профиля",value:"\(stats.0) из \(stats.1)")
                 AccentValue("Кеш на устройстве",value:ByteCountFormatter.string(fromByteCount:Int64(stats.2),countStyle:.file))

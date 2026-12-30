@@ -24,6 +24,7 @@ enum Notices {
 
 final class LifeCycle:NSObject,UIApplicationDelegate,UNUserNotificationCenterDelegate {
     static let refreshID = "io.github.maksim-katafalk.MangaLibApp.updates"
+    static let directID = "io.github.maksim-katafalk.MangaLibApp.direct"
     static let statsID = "io.github.maksim-katafalk.MangaLibApp.statistics"
     static func planStats() {
         let defaults = UserDefaults.standard
@@ -73,6 +74,7 @@ final class LifeCycle:NSObject,UIApplicationDelegate,UNUserNotificationCenterDel
             }
             task.expirationHandler = { job.cancel() }
         }
+        DirectRuntime.shared.register()
         _ = Shelf.shared
         return true
     }
@@ -318,6 +320,20 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
     @Published var items:[SavedChapter] = []
     @Published private(set) var restored = false
     @Published var wireless = false
+    var pathAvailable:Bool?
+    var pathKnown:Bool { pathAvailable != nil }
+    private var directConnected:Bool {
+        pathAvailable != false && (!DownloadPolicy.wifiOnly || wireless)
+    }
+    func pauseDirect() {
+        guard restored else { return }
+        for (tag,task) in running where task is URLSessionDataTask {
+            running.removeValue(forKey:tag)
+            task.cancel()
+        }
+        // Numeric files are authoritative on relaunch. Only partial pages retry.
+        save()
+    }
     private var running:[String:URLSessionTask] = [:]
     var permitted:Bool {
         DownloadPolicy.allowed(wifi:wireless,inBackground:UIApplication.shared.applicationState == .background) && !Privacy.isOn
@@ -401,10 +417,12 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
         guard restored else { return }
         let allowed = permitted
         let foreground = UIApplication.shared.applicationState != .background
+        let pending = items.contains { $0.direct == true && $0.done.count + $0.failures.count < $0.leaves.count }
+        let directAllowed = DirectRuntime.shared.permit(pending:pending,connected:directConnected,foreground:foreground)
         for task in running.values {
             let direct = task is URLSessionDataTask
-            if allowed && (!direct || foreground) && task.state == .suspended { task.resume() }
-            let pause = direct ? (!allowed || !foreground) : (!allowed && (!DownloadPolicy.background || Privacy.isOn))
+            if allowed && (!direct || directAllowed) && task.state == .suspended { task.resume() }
+            let pause = direct ? (!allowed || !directAllowed) : (!allowed && (!DownloadPolicy.background || Privacy.isOn))
             if pause && task.state == .running { task.suspend() }
         }
         guard allowed else { return }
@@ -412,7 +430,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
         var slots = (DownloadPolicy.parallel ? 3 : 1) - running.values.filter { $0 is URLSessionDataTask }.count
         for chapter in items.reversed() where !chapter.complete {
             let direct = chapter.direct == true
-            if direct && (!foreground || slots <= 0) { continue }
+            if direct && (!directAllowed || slots <= 0) { continue }
             for j in chapter.leaves.indices where !chapter.done.contains(j) && !chapter.failures.contains(j) {
                 if !parallel && !running.isEmpty { return }
                 let tag = "\(chapter.id.uuidString):\(j)"
@@ -473,6 +491,11 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
                 save()
             }
             schedule()
+            return
+        }
+        if !success,task is URLSessionDataTask,!directConnected,
+           retry || code == NSURLErrorNotConnectedToInternet || code == NSURLErrorDataNotAllowed {
+            // Path monitoring will resume this page when the allowed network returns.
             return
         }
         if let url = task.originalRequest?.url, let host = url.host, retry || success {

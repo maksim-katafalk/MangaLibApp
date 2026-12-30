@@ -45,7 +45,7 @@ struct StatisticsView:View {
     }
     @AppStorage("accent") var accent = Accent.standard
     var body:some View {
-        List {
+        AppList {
             if let stats {
                 AccentSegments("Период",selection:$key,items:options.indices.filter{ stats.periods[options[$0]] != nil }.map{ (labels[$0],options[$0]) })
                 if let value = stats.periods[key] { graph(value) }

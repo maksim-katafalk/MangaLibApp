@@ -48,6 +48,7 @@ private struct DebugPanel:View {
     @AppStorage("privateReading") private var privacy = false
     @AppStorage("hideIsland") private var hidden = false
     @AppStorage("debug.oled") private var oled = false
+    @AppStorage("debug.oledKeyboardMode") private var keyboardMode = 0
     @AppStorage("debug.keyboard") private var darkKeyboard = false
     @AppStorage("debug.scrollTiming") private var scrollTiming = false
     @AppStorage("debug.readerTiming") private var readerTiming = false
@@ -79,14 +80,17 @@ private struct DebugPanel:View {
         }
     }
     var body:some View {
-        Form {
+        AppForm {
             Section {
                 Toggle("OLED-интерфейс",isOn:$oled)
-                Toggle("Тёмная клавиатура",isOn:Binding(get:{oled || darkKeyboard},set:{darkKeyboard = $0})).disabled(oled)
-                TextField("Проверить клавиатуру",text:$keyboardTest)
+                Toggle("OLED-клавиатура",isOn:Binding(
+                    get:{ OLEDLayout.enabled(mode:keyboardMode,oled:oled) },
+                    set:{ keyboardMode = $0 ? 1 : 2 }))
+                Toggle("Тёмная системная клавиатура",isOn:Binding(get:{oled || darkKeyboard},set:{darkKeyboard = $0})).disabled(oled)
+                TextField("Проверить клавиатуру",text:$keyboardTest).appInput("mangalib.input.test")
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
             } header: { Text("Оформление") } footer: {
-                Text("OLED включает чёрный фон поверх выбранной темы. Клавиатуру рисует iOS. Тёмный вид применяется в полях приложения при следующем вводе.")
+                Text("OLED включает чёрный фон во всём приложении. Для клавиатуры доступны русская и английская раскладки. Нажмите iOS для системной клавиатуры, эмодзи и диктовки. Вход в аккаунт использует системную клавиатуру.")
             }
             Section {
                 Toggle("Время открытия главы",isOn:$readerTiming)

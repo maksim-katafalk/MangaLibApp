@@ -95,7 +95,6 @@ struct InsightsView:View {
     @State private var error = false
     @State private var selectedDay:Date?
     private var tint:Color { Accent.color(accent) }
-    private var surface:Color { Color(uiColor:.secondarySystemBackground) }
     private let names = ["Янв","Фев","Мар","Апр","Май","Июн","Июл","Авг","Сен","Окт","Ноя","Дек"]
     private var years:[Int] {
         Array(Set(log.days.keys.map{$0/10000}+[ActivityData.calendar.component(.year,from:today)])).sorted(by:>)
@@ -104,7 +103,7 @@ struct InsightsView:View {
         VStack(spacing:4) {
             Text(amount).font(.system(size:31,weight:.bold,design:.rounded)).minimumScaleFactor(0.45).lineLimit(1)
             Text(label).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
-        }.padding(9).frame(maxWidth:.infinity,minHeight:98).background(surface,in:RoundedRectangle(cornerRadius:13))
+        }.padding(9).frame(maxWidth:.infinity,minHeight:98).appCard(13)
     }
     func calendarView() -> some View {
         let weekday = ActivityData.calendar.component(.weekday,from:today)
@@ -138,7 +137,7 @@ struct InsightsView:View {
                 let item = log.days[ActivityData.key(date)] ?? ActivityDay()
                 Text("\(date.formatted(date:.abbreviated,time:.omitted)) · Глав \(item.chapters.count) · Страниц \(item.pages.count)").font(.caption).foregroundStyle(.secondary)
             }
-        }.padding(12).background(surface,in:RoundedRectangle(cornerRadius:13))
+        }.padding(12).appCard(13)
     }
     func timeline(_ totals:ActivityDay) -> some View {
         let counts = log.months(year:year)
@@ -162,7 +161,7 @@ struct InsightsView:View {
                 }
             }
             .chartYAxis { AxisMarks(values:.automatic(desiredCount:3)) }
-        }.frame(height:86).padding(13).background(surface,in:RoundedRectangle(cornerRadius:13))
+        }.frame(height:86).padding(13).appCard(13)
     }
     private func statsRow(_ name:String,_ symbol:String) -> some View {
         HStack(spacing:12) {
@@ -171,7 +170,7 @@ struct InsightsView:View {
             Spacer(minLength:6)
             Image(systemName:"chevron.right").font(.footnote.weight(.semibold))
         }.font(.body).actionForeground().padding(.horizontal,16).padding(.vertical,8)
-            .frame(minHeight:54).background(surface,in:RoundedRectangle(cornerRadius:13))
+            .frame(minHeight:54).appCard(13)
             .contentShape(Rectangle())
     }
     var body:some View {
@@ -219,7 +218,7 @@ struct InsightsView:View {
                     Button("Очистить локальную статистику",role:.destructive) { confirm = true }.font(.footnote).padding(.vertical,14)
                 }
             }.frame(maxWidth:580).padding(.horizontal,15).padding(.vertical,12)
-        }.background(Color(uiColor:.systemBackground)).navigationTitle("Статистика").navigationBarTitleDisplayMode(.inline)
+        }.oledSurface(plain:true).navigationTitle("Статистика").navigationBarTitleDisplayMode(.inline)
         .onAppear { today = Date(); log = ReadingMeter.read(api.owner) }
         .onChange(of:api.user) { _,_ in log = ReadingMeter.read(api.owner) }
         .onChange(of:privacy) { _,_ in log = ReadingMeter.read(api.owner) }

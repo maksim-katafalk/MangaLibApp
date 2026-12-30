@@ -278,7 +278,7 @@ struct QueueStatus:View {
                         }.padding(.horizontal)
                     }
                 }.padding(.vertical,8)
-            }.frame(height:jobs.count == 1 && jobs.first?.message == nil && jobs.first?.missing(shelf.items).isEmpty == true ? 90 : 143).background(.thinMaterial)
+            }.frame(height:jobs.count == 1 && jobs.first?.message == nil && jobs.first?.missing(shelf.items).isEmpty == true ? 90 : 143).appPanel(.thinMaterial)
             .alert("Остановить загрузку?",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),presenting:removing) { id in
                 Button("Отмена",role:.cancel) {}
                 Button("Остановить",role:.destructive) { queue.cancel(id,owner:api.owner) }
@@ -328,7 +328,7 @@ struct QuickDownloads:View {
         let visible = filter.isEmpty ? entries : entries.filter{$0.num.hasPrefix(filter) || $0.lineTitle.localizedCaseInsensitiveContains(filter)}
         let chosen = available.filter{selected.contains($0.id)}
         NavigationStack {
-            List {
+            AppList {
                 Section {
                     if !translations.isEmpty {
                         Picker("Перевод",selection:$team) {
@@ -387,7 +387,7 @@ struct QuickDownloads:View {
                     Label("Скачать выбранные · \(chosen.count)",systemImage:"arrow.down.to.line")
                         .font(.headline).frame(maxWidth:.infinity).padding(.vertical,6)
                 }.buttonStyle(.borderedProminent).tint(Accent.fill(accent)).foregroundStyle(Accent.ink(accent)).disabled(chosen.isEmpty)
-                    .padding(.horizontal).padding(.vertical,8).background(.ultraThinMaterial)
+                    .padding(.horizontal).padding(.vertical,8).appPanel(.ultraThinMaterial)
             }
             .alert("Скачать главы (\(confirm.count))?",isPresented:$confirmOpen) {
                 Button("Скачать") { queue.enqueue(api,book,confirm,mark); dismiss() }

@@ -9,7 +9,7 @@ struct HistoryView:View {
     @State private var clear = false
     func refresh() { items = incognito ? [] : Visit.list(api.owner) }
     var body:some View {
-        List(items) { item in
+        AppList(items) { item in
             Button { selected = item.book } label: {
                 VStack(alignment:.leading,spacing:9) {
                     BookLine(book:item.book,detail:"Глава \(item.edition.num) · стр. \(item.page)")
@@ -114,7 +114,7 @@ struct OfflineView:View {
                     Text("Не хватает места для записи. Освободите место и повторите попытку.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if chapter.direct == true && chapter.done.count + chapter.failures.count < chapter.leaves.count {
-                    Text("Прямая загрузка. Оставьте приложение открытым до завершения.")
+                    Text(DownloadPolicy.background ? "Прямая загрузка · в фоне по разрешению системы" : "Прямая загрузка · только пока приложение открыто")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if !chapter.failures.isEmpty && !editing {
@@ -132,7 +132,7 @@ struct OfflineView:View {
     var body:some View {
         let list = chapters
         let ids = Set(list.map(\.id))
-        List(list) { chapter in chapterRow(chapter) }
+        AppList(list) { chapter in chapterRow(chapter) }
         .overlay {
             if list.isEmpty && !hasQueue {
                 ContentUnavailableView("Загрузок пока нет",systemImage:"arrow.down.circle",description:Text("Выберите «Скачать главы» в карточке тайтла."))
@@ -147,7 +147,7 @@ struct OfflineView:View {
                     Button(role:.destructive) { ask(marked) } label: {
                         Label("Удалить · \(marked.count)",systemImage:"trash.fill")
                     }.tint(.red).disabled(marked.isEmpty)
-                }.font(.subheadline.bold()).padding().background(.bar)
+                }.font(.subheadline.bold()).padding().appPanel(.bar)
             }
         }
         .oledSurface().navigationTitle(slug == nil ? "Загрузки" : (list.first?.book.title ?? "Скачанные главы"))
@@ -194,7 +194,7 @@ struct Watchlist:View {
     @State var selected:Book?
     var items:[Followed] { following.entries.filter{$0.owner == api.owner} }
     var body:some View {
-        List(items) { entry in
+        AppList(items) { entry in
             Button { selected = entry.book } label: { BookLine(book:entry.book) }
                 .swipeActions {
                     Button("Не следить",role:.destructive) { following.entries.removeAll{$0.id == entry.id && $0.owner == api.owner} }.tint(.red)
@@ -251,7 +251,7 @@ private struct InterfaceSettings:View {
         }
     }
     var body:some View {
-        Form { interface }.toggleStyle(AccentSwitchStyle()).tint(chosen).oledSurface().navigationTitle("Интерфейс")
+        AppForm { interface }.toggleStyle(AccentSwitchStyle()).tint(chosen).oledSurface().navigationTitle("Интерфейс")
     }
 }
 
@@ -324,7 +324,7 @@ struct SettingsView:View {
         })
     }
     private var alerts:some View {
-        Form {
+        AppForm {
             Section {
                 Toggle("Новые главы",isOn:permission($chapters)).disabled(incognito)
             } footer: {
@@ -348,7 +348,7 @@ struct SettingsView:View {
         }.toggleStyle(AccentSwitchStyle()).tint(chosen).oledSurface().navigationTitle("Уведомления")
     }
     var body:some View {
-        Form {
+        AppForm {
             account
             Section {
                 NavigationLink { SyncPanel(owner:api.owner).id(api.owner) } label: {
@@ -365,7 +365,7 @@ struct SettingsView:View {
                     InterfaceSettings()
                 } label: { AccentRow("Интерфейс",systemImage:"textformat") }
                 NavigationLink {
-                    Form { reading }.toggleStyle(AccentSwitchStyle()).tint(chosen).oledSurface().navigationTitle("Читалка")
+                    AppForm { reading }.toggleStyle(AccentSwitchStyle()).tint(chosen).oledSurface().navigationTitle("Читалка")
                 } label: { AccentRow("Читалка",systemImage:"book.pages") }
                 NavigationLink { alerts } label: { AccentRow("Уведомления",systemImage:"bell") }
                 NavigationLink { DownloadSettings() } label: { AccentRow("Настройки загрузок",systemImage:"slider.horizontal.3") }
@@ -435,7 +435,7 @@ private struct DownloadSettings:View {
     }
     var body:some View {
         let entries = saved
-        Form {
+        AppForm {
             Section {
                 NavigationLink { OfflineView() } label: {
                     VStack(spacing:8) {
@@ -461,6 +461,7 @@ private struct DownloadSettings:View {
                     Text("Ограничение Wi-Fi действует на скачивание и предзагрузку следующей главы. Открытая глава загружается по любой сети.")
                     Text("Сжатие применяется к новым страницам и может снизить качество. Размеры изображения сохраняются.")
                     Text("В фоне страницы нескольких глав заранее передаются iOS. Без параллельной загрузки используется одно соединение с сервером. Время передачи определяет iOS.")
+                    Text("Если iOS не создаёт временный файл, приложение сохраняет страницы напрямую. Когда фоновое время закончится, загрузка продолжится при следующем запуске системой или при открытии приложения.")
                 }
             }
         }

@@ -50,7 +50,10 @@ enum Accent {
     }
     var body:some Scene {
         WindowGroup {
-            Home().environmentObject(service).preferredColorScheme(scheme).tint(Accent.color(accent)).modifier(KeyboardStyle())
+            Home().environmentObject(service)
+                .environment(\.appOLED,oled)
+                .preferredColorScheme(scheme).tint(Accent.color(accent))
+                .background { KeyboardBridge().frame(width:0,height:0) }
         }
     }
 }
@@ -209,7 +212,7 @@ struct SignIn:View {
                     if !api.hasLogin { Text("Войдите, чтобы синхронизировать библиотеку и прогресс с сайтом.")
                         .font(.subheadline).foregroundStyle(.secondary) }
                 }.multilineTextAlignment(.leading).frame(maxWidth:.infinity,alignment:.leading)
-                .padding().background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:18))
+                .padding().appCard(18)
                 .contentShape(Rectangle())
             } else { title }
         }.disabled(api.busy || api.restoring)
@@ -224,7 +227,7 @@ struct SignIn:View {
                         try await api.restore()
                     }
                 }
-                .id(pending.id)
+                .id(pending.id).oledSurface()
                 .navigationTitle("LibSocial").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     if UIDevice.current.userInterfaceIdiom == .pad {
@@ -353,7 +356,7 @@ struct Discover:View {
                 NavigationLink { OfflineView() } label: { AccentRow("Загрузки",systemImage:"arrow.down.circle") }
             }
         }.frame(maxWidth:.infinity,alignment:.leading).padding()
-         .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:18)).padding(.horizontal)
+         .appCard(18).padding(.horizontal)
     }
     @StateObject private var news = BulletinStore()
     let headings = ["Топ месяца","Новинки","Свежие главы","Популярное"]
@@ -379,7 +382,7 @@ struct Discover:View {
                             }
                             Spacer(minLength:0)
                             Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
-                        }.padding(13).background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:16))
+                        }.padding(13).appCard(16)
                     }.buttonStyle(.plain).padding(.horizontal)
                 }
                 ForEach(headings.indices,id:\.self) { i in
@@ -403,7 +406,7 @@ struct Discover:View {
                     }
                 }
             }.padding(.vertical,14)
-        }.background(Color(uiColor:.systemBackground)).navigationTitle("Лента")
+        }.oledSurface(plain:true).navigationTitle("Лента")
         .toolbar {
             if checking && api.online == true && !shelves.isEmpty {
                 ProgressView().controlSize(.small).accessibilityLabel("Обновляем подборки")

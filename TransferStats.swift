@@ -48,7 +48,7 @@ struct TransferStats:View {
         } catch { notice = "Не удалось открыть статистику. Выберите JSON из MangaLib до 16 МБ." }
     }
     var body:some View {
-        List {
+        AppList {
             Section {
                 Button {
                     guard api.owner == owner,!Privacy.isOn else { return }

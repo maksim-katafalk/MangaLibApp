@@ -31,12 +31,13 @@ private extension Service {
 }
 
 private struct SearchPoster:View {
+    @Environment(\.appOLED) private var oled
     let hit:SearchHit
     @ScaledMetric(relativeTo:.caption) private var titleSize:CGFloat = 12.5
     @ScaledMetric(relativeTo:.caption2) private var detailSize:CGFloat = 11
     var body:some View {
         VStack(alignment:.leading,spacing:0) {
-            Color(uiColor:.secondarySystemBackground)
+            (oled ? Color.black : Color(uiColor:.secondarySystemBackground))
                 .aspectRatio(SearchLayout.ratio,contentMode:.fit)
                 .overlay { BookCover(url:hit.book.cover) }
                 .clipShape(RoundedRectangle(cornerRadius:10,style:.continuous))
@@ -98,7 +99,7 @@ struct CatalogSearch:View {
                 results(layout)
             }
         }
-        .background(Color(uiColor:.systemBackground).ignoresSafeArea())
+        .oledSurface(plain:true)
         .onChange(of:api.network.revision) { _,_ in
             if api.online == true {
                 if errorText != nil || loading { retry += 1 }
@@ -125,7 +126,7 @@ struct CatalogSearch:View {
             HStack(spacing:8) {
                 HStack(spacing:8) {
                     Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Название или его часть",text:$query)
+                    TextField("Название или его часть",text:$query).appInput("mangalib.input.catalog")
                         .focused($focused)
                         .submitLabel(.search)
                         .textInputAutocapitalization(.never)
@@ -303,7 +304,7 @@ private struct FilterSheet:View {
     }
     var body:some View {
         NavigationStack {
-            List {
+            AppList {
                 if find.isEmpty {
                     Section {
                         DisclosureGroup("Тип тайтла · \(draft.types.count)") { choices(types,$draft.types) }
@@ -327,7 +328,7 @@ private struct FilterSheet:View {
                 Button { apply(draft); dismiss() } label: {
                     Text(draft.count == 0 ? "Применить" : "Применить · \(draft.count)")
                         .font(.headline).frame(maxWidth:.infinity,minHeight:36)
-                }.buttonStyle(.borderedProminent).tint(Accent.fill(accent)).foregroundStyle(Accent.ink(accent)).padding().background(.bar)
+                }.buttonStyle(.borderedProminent).tint(Accent.fill(accent)).foregroundStyle(Accent.ink(accent)).padding().appPanel(.bar)
             }
             .task {
                 guard let response = try? await api.request("/constants",auth:false,fields:["genres","types","status"]),

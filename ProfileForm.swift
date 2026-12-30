@@ -241,7 +241,7 @@ struct EditAccount:View {
         return image
     }
     var body:some View {
-        Form {
+        AppForm {
             if let message = issue {
                 Section {
                     Text(message).font(.footnote).foregroundStyle(.secondary)
@@ -266,8 +266,8 @@ struct EditAccount:View {
                         if processing { ProgressView() }
                     } footer: { Text("После выбора фото настройте кадр. Пока вы не нажмёте «Сохранить», аватар в профиле останется прежним.") }
                 } else {
-                    Section("Имя пользователя") { TextField("Имя",text:$name).autocorrectionDisabled().textInputAutocapitalization(.never) }
-                    Section("О себе") { TextField("Описание",text:$about,axis:.vertical).lineLimit(4...12) }
+                    Section("Имя пользователя") { TextField("Имя",text:$name).appInput("mangalib.input.name").autocorrectionDisabled().textInputAutocapitalization(.never) }
+                    Section("О себе") { TextField("Описание",text:$about,axis:.vertical).appInput("mangalib.input.about").lineLimit(4...12) }
                 }
                 Section {
                     AccentButton("Сохранить") { confirm = true }.disabled(!changed || processing || api.online != true)
@@ -501,7 +501,7 @@ private struct AvatarEditor:View {
                     frameView(side)
                     ScrollView { controls }.scrollBounceBehavior(.basedOnSize)
                 }.frame(maxWidth:.infinity,maxHeight:.infinity).padding(.vertical,6)
-            }.navigationTitle("Кадрирование").navigationBarTitleDisplayMode(.inline)
+            }.oledSurface(plain:true).navigationTitle("Кадрирование").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { AccentButton("Отмена") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {

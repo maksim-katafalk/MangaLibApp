@@ -3,6 +3,7 @@ import SafariServices
 
 struct InAppSafari:UIViewControllerRepresentable {
     let url:URL
+    @Environment(\.appOLED) private var oled
     @Environment(\.dismiss) private var dismiss
     @AppStorage("accent") private var accent = Accent.standard
     func makeCoordinator() -> Coordinator { Coordinator(done:dismiss) }
@@ -11,11 +12,14 @@ struct InAppSafari:UIViewControllerRepresentable {
         config.barCollapsingEnabled = true
         let browser = SFSafariViewController(url:url,configuration:config)
         browser.preferredControlTintColor = UIColor(Accent.color(accent))
+        browser.preferredBarTintColor = oled ? .black : nil
         browser.dismissButtonStyle = .close
         browser.delegate = context.coordinator
         return browser
     }
-    func updateUIViewController(_ controller:SFSafariViewController,context:Context) {}
+    func updateUIViewController(_ controller:SFSafariViewController,context:Context) {
+        controller.preferredBarTintColor = oled ? .black : nil
+    }
     final class Coordinator:NSObject,SFSafariViewControllerDelegate {
         let done:DismissAction
         init(done:DismissAction) { self.done = done }
