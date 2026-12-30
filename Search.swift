@@ -136,7 +136,7 @@ struct CatalogSearch:View {
             }
         }
         .oledSurface(plain:true)
-        .simultaneousGesture(SearchBackGesture(close:backFromResults))
+        .gesture(SearchBackGesture(close:backFromResults))
         .accessibilityAction(.escape) { backFromResults() }
         .onChange(of:resetID) { _,_ in startNewSearch() }
         .onDisappear { focused = false }
