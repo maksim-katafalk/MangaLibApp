@@ -84,6 +84,10 @@ xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" -swift-version 
 build/TransferProbes
 xcrun --sdk macosx swiftc -parse-as-library -DOLED_TESTS OLEDKeyboard.swift -o build/OLEDChecks
 build/OLEDChecks
+# Use only the temporary simulator on a GitHub-hosted Mac.
+if [[ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]]; then
+  python3 NavigationProbe.py
+fi
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 ios=(xcrun --sdk iphoneos swiftc -sdk "$sdk" -swift-version 5 -parse-as-library -target arm64-apple-ios18.0 -O)
 "${ios[@]}" *.swift -o "$app/MangaLib"
@@ -98,7 +102,7 @@ cat > "$app/Info.plist" <<EOF
 <key>CFBundleName</key><string>MangaLib</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.9.15</string>
+<key>CFBundleShortVersionString</key><string>0.9.16</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
@@ -161,7 +165,7 @@ cat > build/Progress.plist <<EOF
 <key>CFBundleName</key><string>MangaLibProgress</string>
 <key>CFBundleIdentifier</key><string>io.github.maksim-katafalk.MangaLibApp.Progress</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleShortVersionString</key><string>0.9.15</string>
+<key>CFBundleShortVersionString</key><string>0.9.16</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 <key>MinimumOSVersion</key><string>18.0</string>

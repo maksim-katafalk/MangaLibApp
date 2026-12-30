@@ -779,10 +779,8 @@ struct Reader:View {
     var body:some View {
         NavigationStack {
             readerSurface
-                .navigationBarTitleDisplayMode(.inline)
                 .toolbar { header }
-                .toolbar((bars || leaves.isEmpty) ? .visible : .hidden,for:.navigationBar)
-                .toolbarBackground(.hidden,for:.navigationBar)
+                .modifier(ReaderNavigationBar(visible:bars || leaves.isEmpty))
         }.tint(Accent.color(accent))
         .overlay(alignment:.topTrailing) {
             if showTiming,let timing {
@@ -930,8 +928,8 @@ struct Reader:View {
         }
         ToolbarItem(placement:.principal) {
             VStack(spacing:2) {
-                Text(edition?.title ?? "").font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
-                Text(edition?.displayTeam ?? "").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                Text(edition?.title ?? "").font(.subheadline.bold()).foregroundStyle(Color.primary).lineLimit(1).minimumScaleFactor(0.7)
+                Text(edition?.displayTeam ?? "").font(.caption2).foregroundStyle(Color.primary.opacity(0.82)).lineLimit(1)
             }
         }
         ToolbarItemGroup(placement:.topBarTrailing) {
