@@ -32,12 +32,17 @@ def check():
         "OLED.swift", "NavigationChecks.swift", "-o", str(app/app.stem), timeout=80)
     subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
     try:
-        run("simctl", "bootstatus", udid, "-b", timeout=100)
-        run("simctl", "install", udid, str(app))
+        # A cold hosted Mac may report "booted" while the simulator is still
+        # starting the installation service. Bound that first install separately.
+        started = time.monotonic()
+        run("simctl", "bootstatus", udid, "-b", timeout=140)
+        print(f"Simulator booted in {time.monotonic()-started:.1f}s. Installing navigation fixture", flush=True)
+        run("simctl", "install", udid, str(app), timeout=135)
+        print("Navigation fixture installed", flush=True)
         data = pathlib.Path(run("simctl", "get_app_container", udid, bundle, "data"))
-        run("simctl", "launch", udid, bundle)
+        print(run("simctl", "launch", udid, bundle, timeout=70), flush=True)
         path = data/"Documents"/"result.txt"
-        for _ in range(45):
+        for _ in range(60):
             if path.exists():
                 lines = path.read_text().splitlines()
                 print(*lines, sep="\n", flush=True)
@@ -47,7 +52,11 @@ def check():
             time.sleep(1)
         raise SystemExit("Navigation fixture did not report results")
     finally:
-        subprocess.run(["xcrun", "simctl", "shutdown", udid], timeout=15)
+        # Cleanup on this ephemeral runner must not obscure the test result.
+        try:
+            subprocess.run(["xcrun", "simctl", "shutdown", udid], timeout=30, check=True)
+        except subprocess.SubprocessError as error:
+            print(f"::warning::Simulator cleanup incomplete ({type(error).__name__})")
 
 if __name__ == "__main__":
     check()
