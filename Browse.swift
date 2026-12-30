@@ -79,10 +79,14 @@ struct Home:View {
         }
         showDownloads = false
         stackID[target] += 1
-        selection = target
+        tabRoute.select(target,repeatedSearchResets:false)
     }
     @State private var started = false
-    @State private var selection = 0
+    @State private var tabRoute = SearchTabRoute()
+    private var selection:Int { tabRoute.selection }
+    private var tabSelection:Binding<Int> {
+        Binding(get:{tabRoute.selection},set:{tabRoute.select($0)})
+    }
     @State private var stopJob:UUID?
     @State private var showDownloads = false
     @State private var lastChecked = Date.distantPast
@@ -110,12 +114,12 @@ struct Home:View {
         if batches.contains(where:{ batch in batch.id == id && batch.owner == owner }) { stopJob = id }
     }
     private var tabs:some View {
-        TabView(selection:$selection) {
+        TabView(selection:tabSelection) {
             Tab("Лента",systemImage:"rectangle.stack.fill",value:0) { NavigationStack { Discover() } }
             Tab("Библиотека",systemImage:"books.vertical",value:1) { NavigationStack { LibraryView() }.id(stackID[1]) }
             Tab("История",systemImage:"clock",value:2) { NavigationStack { HistoryView() }.id(stackID[2]) }
             Tab("Настройки",systemImage:"gearshape",value:3) { NavigationStack { SettingsView() } }
-            Tab("Поиск",systemImage:"magnifyingglass",value:4,role:.search) { CatalogSearch().id(stackID[4]) }
+            Tab("Поиск",systemImage:"magnifyingglass",value:4,role:.search) { CatalogSearch(resetID:tabRoute.resetID).id(stackID[4]) }
         }
         .tint(Accent.color(accent))
         .background { WindowAccent(index:accent,tab:selection).frame(width:0,height:0) }
@@ -278,6 +282,12 @@ extension Service {
         let response = try await request("/manga",query:q.merging(["site_id[]":"1"]){a,_ in a},auth:false)
         return (response["data"] as? [Object] ?? []).compactMap{ Book(["media":$0]) }
     }
+    func randomCatalog() async throws -> [Book] {
+        let reply = try await request("/manga",query:RandomCatalog.query,auth:false)
+        guard let rows = reply["data"] as? [Object] else { throw Problem("Не удалось получить случайные тайтлы.") }
+        var seen = Set<String>()
+        return rows.filter(RandomCatalog.canRead).compactMap{Book(["media":$0])}.filter{seen.insert($0.id).inserted}
+    }
     func feed(_ source:Int) async throws -> [Book] {
         if source == 0 {
             let response = try await request("/media/top-views",query:["time":"month"],auth:false)
@@ -298,6 +308,10 @@ struct Discover:View {
     @EnvironmentObject var api:Service
     @AppStorage("privateReading") var incognito = false
     @State private var selected:Book?
+    @State private var randomRequest:UUID?
+    @State private var randomPool:[Book] = []
+    @State private var randomHistory:[String] = []
+    @State private var randomError:String?
     @State private var shelves:[Int:[Book]] = {
         guard let data = UserDefaults.standard.data(forKey:"home.public.v1") else { return [:] }
         return (try? JSONDecoder().decode([Int:[Book]].self,from:data)) ?? [:]
@@ -306,6 +320,45 @@ struct Discover:View {
     @State private var failed = [Int:String]()
     @State private var attempted = -1
     @State private var checking = false
+    private func pickRandom(_ ticket:UUID) async {
+        let revision = api.network.revision
+        defer { if randomRequest == ticket { randomRequest = nil } }
+        do {
+            if api.online == false { throw URLError(.notConnectedToInternet) }
+            let recent = Set(randomHistory)
+            var candidates = randomPool.filter{!recent.contains($0.id)}
+            if candidates.isEmpty {
+                let fresh = try await api.randomCatalog()
+                candidates = fresh.filter{!recent.contains($0.id)}
+            }
+            try Task.checkCancellation()
+            guard randomRequest == ticket,revision == api.network.revision,selected == nil else { return }
+            guard let book = candidates.randomElement() else { throw Problem("Не нашлось нового случайного тайтла. Попробуйте ещё раз.") }
+            randomPool = candidates.filter{$0.id != book.id}
+            randomHistory = RandomCatalog.remember(book.id,in:randomHistory)
+            selected = book
+        } catch {
+            guard !Task.isCancelled,randomRequest == ticket,revision == api.network.revision,selected == nil else { return }
+            randomError = api.explain(error)
+        }
+    }
+    private var randomButton:some View {
+        Button {
+            guard randomRequest == nil,selected == nil else { return }
+            randomError = nil
+            randomRequest = UUID()
+        } label: {
+            ZStack {
+                Image(systemName:"dice.fill").font(.system(size:20,weight:.medium))
+                    .actionForeground().opacity(randomRequest == nil ? 1 : 0)
+                if randomRequest != nil { ProgressView().controlSize(.small) }
+            }.frame(width:28,height:28)
+        }
+        .disabled(randomRequest != nil || selected != nil)
+        .accessibilityLabel("Случайный тайтл")
+        .accessibilityHint("Открывает случайную мангу, манхву или маньхуа из каталога")
+        .accessibilityValue(randomRequest == nil ? "" : "Загрузка")
+    }
     private var notice:String? {
         if api.online == false { return ConnectionNotice.offline }
         guard attempted == api.network.revision else { return nil }
@@ -408,10 +461,20 @@ struct Discover:View {
             }.padding(.vertical,14)
         }.oledSurface(plain:true).navigationTitle("Лента")
         .toolbar {
+            ToolbarItem(placement:.topBarTrailing) { randomButton }
             if checking && api.online == true && !shelves.isEmpty {
-                ProgressView().controlSize(.small).accessibilityLabel("Обновляем подборки")
+                ToolbarItem(placement:.topBarLeading) {
+                    ProgressView().controlSize(.small).accessibilityLabel("Обновляем подборки")
+                }
             }
         }
+        .task(id:randomRequest) { if let ticket = randomRequest { await pickRandom(ticket) } }
+        .onDisappear { randomRequest = nil }
+        .onChange(of:api.network.revision) { _,_ in randomRequest = nil; randomPool = [] }
+        .alert("Случайный тайтл",isPresented:Binding(get:{randomError != nil},set:{if !$0 {randomError = nil}})) {
+            Button("Повторить попытку") { randomError = nil; randomRequest = UUID() }
+            Button("Закрыть",role:.cancel) {}
+        } message: { Text(randomError ?? "") }
         .task(id:api.network.revision) { await news.refresh(api) }
         .task(id:api.network.revision) {
             let ticket = api.network.revision
@@ -426,7 +489,7 @@ struct Discover:View {
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
             if !failed.isEmpty && !checking && api.online == true { retryAll() }
         }
-        .onChange(of:api.owner) { _,_ in selected = nil }
+        .onChange(of:api.owner) { _,_ in selected = nil; randomRequest = nil; randomPool = []; randomHistory = []; randomError = nil }
         .sheet(item:$selected) { Contents(book:$0) }
     }
 }

@@ -1,5 +1,35 @@
 import Foundation
 
+// Reselecting the search tab starts a fresh search without leaving the tab.
+struct SearchTabRoute:Equatable {
+    static let search = 4
+    private(set) var selection = 0
+    private(set) var resetID = 0
+
+    mutating func select(_ tab:Int, repeatedSearchResets:Bool = true) {
+        guard (0...Self.search).contains(tab) else { return }
+        if selection == Self.search && tab == Self.search && repeatedSearchResets {
+            resetID &+= 1
+        }
+        selection = tab
+    }
+}
+
+// Same public random-order catalog used by MangaLib; request actual chapters.
+enum RandomCatalog {
+    static let query = ["site_id[]":"1", "page":"1", "sort_by":"random_order", "chap_count_min":"1"]
+    static let historyLimit = 64
+    static func canRead(_ row:[String:Any]) -> Bool {
+        let status = (row["status"] as? [String:Any])?["id"]
+        if String(describing:status ?? "") == "3" { return false }
+        if let count = row["chap_count"], let n = Int(String(describing:count)), n <= 0 { return false }
+        return true
+    }
+    static func remember(_ id:String,in recent:[String]) -> [String] {
+        Array(([id] + recent.filter{$0 != id}).prefix(historyLimit))
+    }
+}
+
 struct CatalogFilters:Hashable {
     var genres = Set<Int>()
     var types = Set<Int>()
@@ -108,6 +138,30 @@ enum SearchText {
         precondition(filters.items.compactMap(\.value) == ["34","69","5","2","1"])
         filters.genres = []
         precondition(filters.items.count == 2)
+        var route = SearchTabRoute()
+        for tab in 0..<SearchTabRoute.search {
+            route.select(tab)
+            let before = route.resetID
+            route.select(SearchTabRoute.search)
+            precondition(route.selection == 4 && route.resetID == before)
+            route.select(SearchTabRoute.search,repeatedSearchResets:false)
+            precondition(route.selection == 4 && route.resetID == before)
+            route.select(SearchTabRoute.search)
+            precondition(route.selection == 4 && route.resetID == before + 1)
+            route.select(tab)
+            precondition(route.selection == tab && route.resetID == before + 1)
+        }
+        precondition(RandomCatalog.query["sort_by"] == "random_order" && RandomCatalog.query["chap_count_min"] == "1")
+        precondition(!RandomCatalog.canRead(["status":["id":3]]))
+        precondition(!RandomCatalog.canRead(["status":["id":"3"]]))
+        precondition(!RandomCatalog.canRead(["chap_count":0]))
+        precondition(RandomCatalog.canRead(["status":["id":1],"chap_count":1]))
+        precondition(RandomCatalog.canRead([:]))
+        var recent = [String]()
+        for n in 0..<100 { recent = RandomCatalog.remember(String(n),in:recent) }
+        precondition(recent.count == 64 && recent.first == "99" && Set(recent).count == 64)
+        recent = RandomCatalog.remember("98",in:recent)
+        precondition(recent.count == 64 && recent.first == "98")
         print("Search checks passed")
     }
 }

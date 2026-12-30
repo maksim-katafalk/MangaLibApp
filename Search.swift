@@ -60,7 +60,43 @@ private struct SearchPoster:View {
     }
 }
 
+// Only an actual left-edge pan can return to the search field. Ordinary vertical
+// scrolling and horizontal gestures over the results are left untouched.
+private struct SearchBackGesture:UIGestureRecognizerRepresentable {
+    let close:()->Void
+    func makeUIGestureRecognizer(context:Context) -> UIScreenEdgePanGestureRecognizer {
+        let recognizer = UIScreenEdgePanGestureRecognizer()
+        recognizer.edges = .left
+        recognizer.cancelsTouchesInView = false
+        return recognizer
+    }
+    func handleUIGestureRecognizerAction(_ recognizer:UIScreenEdgePanGestureRecognizer,context:Context) {
+        guard recognizer.state == .ended else { return }
+        let delta = recognizer.translation(in:recognizer.view)
+        guard delta.x >= 65,delta.x > abs(delta.y)*1.25 else { return }
+        close()
+    }
+}
+
 struct CatalogSearch:View {
+    let resetID:Int
+    private func startNewSearch() {
+        query = ""
+        filters = CatalogFilters()
+        hits = []
+        suggested = nil
+        errorText = nil
+        loading = false
+        nextPage = nil
+        pageFailure = false
+        loadedQuery = nil
+        focused = true
+    }
+    private func backFromResults() {
+        guard !request.empty else { return }
+        startNewSearch()
+    }
+
     @EnvironmentObject private var api:Service
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("searchList") private var rows = false
@@ -100,6 +136,10 @@ struct CatalogSearch:View {
             }
         }
         .oledSurface(plain:true)
+        .simultaneousGesture(SearchBackGesture(close:backFromResults))
+        .accessibilityAction(.escape) { backFromResults() }
+        .onChange(of:resetID) { _,_ in startNewSearch() }
+        .onDisappear { focused = false }
         .onChange(of:api.network.revision) { _,_ in
             if api.online == true {
                 if errorText != nil || loading { retry += 1 }
@@ -165,7 +205,7 @@ struct CatalogSearch:View {
                         .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
                 }.padding(.horizontal,50).accessibilityHint("Изменить запрос")
                 HStack {
-                    Button { query = ""; focused = true } label: {
+                    Button(action:startNewSearch) {
                         Image(systemName:"chevron.left").font(.system(size:18,weight:.semibold))
                             .foregroundStyle(.tint).frame(width:40,height:40)
                             .appPanel(.thinMaterial,in:Circle())
