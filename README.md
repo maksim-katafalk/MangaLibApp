@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Icon.png" width="104" alt="MangaLib">
+  <img src="SiteIcon.png" width="104" alt="MangaLib">
 </p>
 
 <h1 align="center">MangaLib для iOS</h1>
