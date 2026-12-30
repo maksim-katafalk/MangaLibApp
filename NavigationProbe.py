@@ -10,7 +10,15 @@ def run(*args, timeout=30):
     return subprocess.check_output(["xcrun", *args], text=True, timeout=timeout).strip()
 
 def check():
-    devices = json.loads(run("simctl", "list", "devices", "available", "-j"))["devices"]
+    # The first simctl call starts CoreSimulator on cold hosted Macs.
+    print("Discovering iOS simulators", flush=True)
+    listing = ("simctl", "list", "devices", "available", "-j")
+    try:
+        raw = run(*listing, timeout=120)
+    except subprocess.TimeoutExpired:
+        print("::warning::Simulator discovery timed out, retrying once", flush=True)
+        raw = run(*listing, timeout=120)
+    devices = json.loads(raw)["devices"]
     phones = [(runtime, d) for runtime, rows in devices.items() if ".iOS-" in runtime
               for d in rows if d["name"].startswith("iPhone") and d["state"] == "Shutdown"]
     if not phones:
@@ -35,7 +43,7 @@ def check():
         # A cold hosted Mac may report "booted" while the simulator is still
         # starting the installation service. Bound that first install separately.
         started = time.monotonic()
-        run("simctl", "bootstatus", udid, "-b", timeout=140)
+        run("simctl", "bootstatus", udid, "-b", timeout=240)
         print(f"Simulator booted in {time.monotonic()-started:.1f}s. Installing navigation fixture", flush=True)
         run("simctl", "install", udid, str(app), timeout=135)
         print("Navigation fixture installed", flush=True)
