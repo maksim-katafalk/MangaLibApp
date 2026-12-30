@@ -63,18 +63,94 @@ private struct SearchPoster:View {
 // Only an actual left-edge pan can return to the search field. Ordinary vertical
 // scrolling and horizontal gestures over the results are left untouched.
 private struct SearchBackGesture:UIGestureRecognizerRepresentable {
-    let close:()->Void
+    let enabled:Bool
+    let update:(UIGestureRecognizer.State,CGPoint,CGFloat)->Void
     func makeUIGestureRecognizer(context:Context) -> UIScreenEdgePanGestureRecognizer {
         let recognizer = UIScreenEdgePanGestureRecognizer()
         recognizer.edges = .left
-        recognizer.cancelsTouchesInView = false
+        recognizer.isEnabled = enabled
         return recognizer
     }
+    func updateUIGestureRecognizer(_ recognizer:UIScreenEdgePanGestureRecognizer,context:Context) {
+        if recognizer.isEnabled != enabled { recognizer.isEnabled = enabled }
+    }
     func handleUIGestureRecognizerAction(_ recognizer:UIScreenEdgePanGestureRecognizer,context:Context) {
-        guard recognizer.state == .ended else { return }
-        let delta = recognizer.translation(in:recognizer.view)
-        guard delta.x >= 65,delta.x > abs(delta.y)*1.25 else { return }
-        close()
+        update(recognizer.state,recognizer.translation(in:nil),recognizer.velocity(in:nil).x)
+    }
+}
+
+// Keep the results and their ScrollView alive until the slide has finished.
+// Only this wrapper tracks the finger, so moving it never rebuilds the grid.
+private struct SearchBackTransition<Preview:View>:ViewModifier {
+    let request:CatalogQuery
+    let preview:Preview
+    let close:()->Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appOLED) private var oled
+    private enum Phase:Equatable { case idle, dragging, settling(UUID) }
+    @State private var phase = Phase.idle
+    @State private var progress:CGFloat = 0
+
+    func body(content:Content) -> some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            ZStack {
+                if phase != .idle {
+                    preview
+                        .offset(x:reduceMotion ? 0 : -width*0.22*(1-progress))
+                        .overlay(Color.black.opacity(reduceMotion ? 0 : 0.12*Double(1-progress)))
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                        .transition(.identity)
+                }
+                content
+                    .background(oled ? Color.black : Color(uiColor:.systemBackground))
+                    .offset(x:reduceMotion ? 0 : width*progress)
+                    .opacity(reduceMotion ? Double(1-progress) : 1)
+            }
+            .contentShape(Rectangle())
+            .gesture(SearchBackGesture(enabled:!request.empty) { state,delta,velocity in
+                guard !request.empty, width > 0 else { return }
+                switch state {
+                case .began:
+                    guard phase == .idle else { return }
+                    phase = .dragging
+                    fallthrough
+                case .changed:
+                    guard phase == .dragging else { return }
+                    progress = SearchSwipe.progress(delta.x,width:width)
+                case .ended, .cancelled, .failed:
+                    guard phase == .dragging else { return }
+                    let finish = state == .ended && SearchSwipe.shouldFinish(delta,velocity:velocity,width:width)
+                    settle(finish:finish,velocity:velocity,width:width)
+                default: break
+                }
+            })
+        }
+        .onChange(of:request) { _,_ in reset() }
+        .onDisappear { reset() }
+    }
+
+    private func settle(finish:Bool,velocity:CGFloat,width:CGFloat) {
+        let id = UUID()
+        phase = .settling(id)
+        let target:CGFloat = finish ? 1 : 0
+        let distance = (target-progress)*width
+        let speed = abs(distance) < 1 ? 0 : min(12,max(0,velocity/distance))
+        let animation:Animation = reduceMotion ? .easeOut(duration:0.14)
+            : .interpolatingSpring(mass:1,stiffness:380,damping:39,initialVelocity:Double(speed))
+        withAnimation(animation,completionCriteria:.removed) {
+            progress = target
+        } completion: {
+            guard phase == .settling(id) else { return }
+            reset()
+            if finish { close() }
+        }
+    }
+
+    private func reset() {
+        guard phase != .idle else { return }
+        phase = .idle
+        progress = 0
     }
 }
 
@@ -122,7 +198,7 @@ struct CatalogSearch:View {
 
     var body:some View {
         VStack(spacing:0) {
-            header
+            header()
             if filters.count > 0 {
                 HStack {
                     AccentButton("Фильтры · \(filters.count)") { focused = false; filtering = true }
@@ -135,8 +211,8 @@ struct CatalogSearch:View {
                 results(layout)
             }
         }
+        .modifier(SearchBackTransition(request:request,preview:searchStart,close:backFromResults))
         .oledSurface(plain:true)
-        .gesture(SearchBackGesture(close:backFromResults))
         .accessibilityAction(.escape) { backFromResults() }
         .onChange(of:resetID) { _,_ in startNewSearch() }
         .onDisappear { focused = false }
@@ -152,27 +228,43 @@ struct CatalogSearch:View {
         .sheet(item:$selected) { Contents(book:$0) }
     }
 
-    private var filterButton:some View {
+    private var emptyResults:some View {
+        ContentUnavailableView("Поиск по MangaLib",systemImage:"magnifyingglass",description:Text("Введите часть названия или выберите жанр в фильтрах"))
+    }
+    private var searchStart:some View {
+        VStack(spacing:0) {
+            header(preview:true)
+            emptyResults.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
+    }
+    private func filterButton(preview:Bool = false) -> some View {
         Button {
             focused = false
             filtering = true
         } label: {
-            Image(systemName:filters.count > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle").actionForeground()
+            Image(systemName:!preview && filters.count > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle").actionForeground()
                 .font(.title2).frame(width:44,height:44).contentShape(Rectangle())
         }.accessibilityLabel("Фильтры").accessibilityValue("Выбрано \(filters.count)")
     }
-    private var header:some View {
-        ZStack {
+    private func header(preview:Bool = false) -> some View {
+        let compact = !preview && self.compact
+        return ZStack {
             HStack(spacing:8) {
                 HStack(spacing:8) {
                     Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Название или его часть",text:$query).appInput("mangalib.input.catalog")
-                        .focused($focused)
-                        .submitLabel(.search)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .onSubmit { focused = false }
-                    if !query.isEmpty {
+                    if preview {
+                        Text("Название или его часть").lineLimit(1)
+                            .foregroundStyle(Color(uiColor:.placeholderText))
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                    } else {
+                        TextField("Название или его часть",text:$query).appInput("mangalib.input.catalog")
+                            .focused($focused)
+                            .submitLabel(.search)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .onSubmit { focused = false }
+                    }
+                    if !preview && !query.isEmpty {
                         Button { query = ""; focused = true } label: {
                             Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary)
                         }.accessibilityLabel("Очистить запрос")
@@ -180,7 +272,7 @@ struct CatalogSearch:View {
                 }
                 .padding(.horizontal,13).frame(minHeight:42)
                 .appPanel(.thinMaterial,in:Capsule())
-                filterButton
+                filterButton(preview:preview)
                 Menu {
                     Picker("Отображение поиска",selection:Binding(get:{rows ? 1 : columns},set:{ n in
                         if n != 1 { columns = n }
@@ -213,7 +305,7 @@ struct CatalogSearch:View {
                             .frame(width:44,height:44)
                     }.accessibilityLabel("К новому поиску")
                     Spacer()
-                    filterButton
+                    filterButton()
                 }
             }
         }
@@ -253,7 +345,7 @@ struct CatalogSearch:View {
         }
         .overlay {
             if request.empty {
-                ContentUnavailableView("Поиск по MangaLib",systemImage:"magnifyingglass",description:Text("Введите часть названия или выберите жанр в фильтрах"))
+                emptyResults
             } else if loading || loadedQuery != request {
                 ProgressView()
             } else if let errorText {

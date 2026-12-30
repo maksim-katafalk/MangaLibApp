@@ -305,6 +305,7 @@ extension Service {
 
 struct Discover:View {
     @AppStorage("accent") private var accent = Accent.standard
+    @Environment(\.appOLED) private var oled
     @EnvironmentObject var api:Service
     @AppStorage("privateReading") var incognito = false
     @State private var selected:Book?
@@ -352,12 +353,28 @@ struct Discover:View {
                 Image(systemName:"dice.fill").font(.system(size:20,weight:.medium))
                     .actionForeground().opacity(randomRequest == nil ? 1 : 0)
                 if randomRequest != nil { ProgressView().controlSize(.small) }
-            }.frame(width:28,height:28)
+            }.frame(width:44,height:44).contentShape(Circle())
         }
+        .buttonStyle(.plain)
         .disabled(randomRequest != nil || selected != nil)
         .accessibilityLabel("Случайный тайтл")
         .accessibilityHint("Открывает случайную мангу, манхву или маньхуа из каталога")
         .accessibilityValue(randomRequest == nil ? "" : "Загрузка")
+    }
+    private var feedHeading:some View {
+        HStack(spacing:12) {
+            Text("Лента").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+            if checking && api.online == true && !shelves.isEmpty {
+                ProgressView().controlSize(.small).accessibilityLabel("Обновляем подборки")
+            }
+            Spacer(minLength:0)
+            if #available(iOS 26.0,*), !oled {
+                randomButton.glassEffect(.regular.interactive(),in:Circle())
+            } else {
+                randomButton.appPanel(.thinMaterial,in:Circle())
+            }
+        }
+        .padding(.horizontal,16)
     }
     private var notice:String? {
         if api.online == false { return ConnectionNotice.offline }
@@ -406,7 +423,7 @@ struct Discover:View {
             HStack {
                 Button(action:retryAll) { Label("Повторить",systemImage:"arrow.clockwise") }.buttonStyle(.bordered)
                 if checking && api.online == true { ProgressView().controlSize(.small) }
-                NavigationLink { OfflineView() } label: { AccentRow("Загрузки",systemImage:"arrow.down.circle") }
+                NavigationLink { OfflineView().toolbar(.visible,for:.navigationBar) } label: { AccentRow("Загрузки",systemImage:"arrow.down.circle") }
             }
         }.frame(maxWidth:.infinity,alignment:.leading).padding()
          .appCard(18).padding(.horizontal)
@@ -416,6 +433,7 @@ struct Discover:View {
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:25) {
+                feedHeading.padding(.top,20)
                 if notice != nil { warningCard }
 
                 if api.user == nil && !api.hasLogin && notice == nil && api.online == true {
@@ -426,7 +444,7 @@ struct Discover:View {
                     FeatureRail(books:Array(featured.prefix(5)),selected:$selected)
                 }
                 Group {
-                    NavigationLink { BulletinList(store:news) } label: {
+                    NavigationLink { BulletinList(store:news).toolbar(.visible,for:.navigationBar) } label: {
                         HStack(spacing:12) {
                             Image(systemName:"newspaper").font(.title2).foregroundStyle(Accent.color(accent))
                             VStack(alignment:.leading,spacing:3) {
@@ -460,14 +478,7 @@ struct Discover:View {
                 }
             }.padding(.vertical,14)
         }.oledSurface(plain:true).navigationTitle("Лента")
-        .toolbar {
-            ToolbarItem(placement:.topBarTrailing) { randomButton }
-            if checking && api.online == true && !shelves.isEmpty {
-                ToolbarItem(placement:.topBarLeading) {
-                    ProgressView().controlSize(.small).accessibilityLabel("Обновляем подборки")
-                }
-            }
-        }
+        .toolbar(.hidden,for:.navigationBar)
         .task(id:randomRequest) { if let ticket = randomRequest { await pickRandom(ticket) } }
         .onDisappear { randomRequest = nil }
         .onChange(of:api.network.revision) { _,_ in randomRequest = nil; randomPool = [] }

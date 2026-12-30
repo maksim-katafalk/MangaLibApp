@@ -1,5 +1,18 @@
 import Foundation
 
+// The edge pan reports points and points/second in the stationary window.
+enum SearchSwipe {
+    static func progress(_ distance:CGFloat,width:CGFloat) -> CGFloat {
+        guard width > 0 else { return 0 }
+        return min(1,max(0,distance / width))
+    }
+
+    static func shouldFinish(_ delta:CGPoint,velocity:CGFloat,width:CGFloat) -> Bool {
+        guard width > 0, delta.x >= 24, delta.x > abs(delta.y)*1.25, velocity > -240 else { return false }
+        return delta.x + max(0,velocity)*0.12 >= min(140,width*0.28)
+    }
+}
+
 // Reselecting the search tab starts a fresh search without leaving the tab.
 struct SearchTabRoute:Equatable {
     static let search = 4
@@ -110,6 +123,19 @@ enum SearchText {
 #if SEARCH_TESTS
 @main enum SearchChecks {
     static func main() {
+        for width:CGFloat in [320,393,430,768,1024,1366] {
+            precondition(SearchSwipe.progress(-15,width:width) == 0)
+            precondition(SearchSwipe.progress(width/2,width:width) == 0.5)
+            precondition(SearchSwipe.progress(width+10,width:width) == 1)
+            func finish(_ x:CGFloat,_ y:CGFloat,_ velocity:CGFloat) -> Bool {
+                SearchSwipe.shouldFinish(CGPoint(x:x,y:y),velocity:velocity,width:width)
+            }
+            precondition(!finish(45,0,0) && finish(width/3,10,0))
+            precondition(!finish(10,0,1500) && finish(45,5,950))
+            precondition(!finish(150,210,1200) && !finish(width/2,0,-400))
+        }
+        precondition(SearchSwipe.progress(10,width:0) == 0)
+        print("Search edge swipe distance, flick, reversal and vertical scroll checks passed")
         let example = SearchLayout(width:706/2,list:false,accessibility:false)
         precondition(example.count == 3 && abs(2*example.card-181) < 1)
         precondition(abs(2*example.inset-39) < 1 && abs(2*example.gap-42) < 1)
