@@ -183,7 +183,7 @@ struct OfflineView:View {
             let key = "place.\(chapter.owner).\(chapter.book.id)"
             let editions = chapters.filter{$0.book.id == chapter.book.id && $0.complete}.map(\.edition).sorted{$0.order < $1.order}
             let saved = incognito ? nil : Spot.read(key+".\(chapter.edition.id)")
-            Reader(book:chapter.book,list:editions,key:key,mark:.constant(nil),start:ReadingStart(edition:chapter.edition,spot:saved ?? Spot(chapter.edition.id,1)),offline:true)
+            Reader(book:chapter.book,list:editions,key:key,mark:.constant(nil),start:ReadingStart(edition:chapter.edition,spot:saved ?? Spot(chapter.edition.id,1)),offline:true,refreshAfterReading:.constant(false))
         }
     }
 }

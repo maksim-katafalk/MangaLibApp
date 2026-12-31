@@ -6,6 +6,7 @@ struct ReadingStart:Identifiable {
     let edition:Edition
     let spot:Spot
     var entries:[Edition] = []
+    var translations:[Int:[Edition]] = [:]
     var orders = Set<Int>()
     var localOnly = false
     var automatic = false
@@ -88,6 +89,8 @@ struct Contents:View {
     @State private var problem:String?
     @State private var version = 0
     @State private var allEntries:[Edition] = []
+    @State private var translations:[Int:[Edition]] = [:]
+    @State private var refreshAfterReading = false
     @State private var groups:[TranslationGroup] = []
     @State private var chosen = Set<String>()
     @State private var primaryTeam:String?
@@ -144,6 +147,7 @@ struct Contents:View {
     func install(_ rows:[Edition],offline:Bool) {
         localOnly = offline
         allEntries = rows
+        translations = Dictionary(grouping:rows,by:\.order).filter { $0.value.count > 1 }
         groups = TranslationGroup.groups(rows)
         totalCount = Set(rows.map(\.order)).count
         let saved = incognito ? chosen : Set(UserDefaults.standard.stringArray(forKey:translationKey) ?? [])
@@ -151,7 +155,14 @@ struct Contents:View {
     }
     func useDownloads() {
         let rows = shelf.items.filter{$0.owner == api.owner && $0.book.id == book.id && $0.complete}
-        install(rows.map(\.edition).sorted{$0.order < $1.order},offline:true)
+        let copies = rows.map { row -> Edition in
+            var edition = row.edition
+            edition.pendingReview = nil
+            edition.restricted = nil
+            edition.accessDate = nil
+            return edition
+        }
+        install(copies.sorted{$0.order < $1.order},offline:true)
     }
     func reload() async {
         let ticket = loadID
@@ -171,7 +182,9 @@ struct Contents:View {
         else { useDownloads() }
         defer { if ticket == loadID && !Task.isCancelled { loading = false } }
         do {
-            if version != 0 || entry?.revision != revision || (entry?.date.timeIntervalSinceNow ?? -120) < -90 {
+            if version != 0 || entry?.rows.contains(where: { $0.underReview || ($0.accessDate.map { $0 <= Date() } ?? false) }) == true || entry?.revision != revision || (entry?.date.timeIntervalSinceNow ?? -120) < -90 {
+                try await api.waitForReaderProfile()
+                guard !Task.isCancelled,ticket == loadID else { return }
                 let response = try await api.request("/manga/\(book.id)/chapters",auth:id != nil && !incognito)
                 guard !Task.isCancelled,ticket == loadID else { return }
                 guard let raw = Edition.unpack(response["data"]) else { throw Problem("Неизвестный формат оглавления.") }
@@ -215,7 +228,7 @@ struct Contents:View {
         let saved = incognito ? nil : Spot.read(key+".\(entry.id)")
         let remote = mark.flatMap{ $0.item == entry.id && $0.page > 0 ? Spot(entry.id,$0.page) : nil }
         let spot = from ?? remote ?? saved ?? Spot(entry.id,1)
-        reading = ReadingStart(edition:entry,spot:spot,entries:list,orders:Set(allEntries.map(\.order)),localOnly:localOnly,automatic:chosen.isEmpty)
+        reading = ReadingStart(edition:entry,spot:spot,entries:list,translations:translations,orders:Set(allEntries.map(\.order)),localOnly:localOnly,automatic:chosen.isEmpty)
     }
     func download(_ e:Edition) {
         queue.enqueue(api,book,[e],mark)
@@ -297,6 +310,10 @@ struct Contents:View {
                         .frame(maxWidth:.infinity,minHeight:46)
                         .foregroundStyle(Accent.ink(accent)).background(Accent.fill(accent),in:RoundedRectangle(cornerRadius:14,style:.continuous))
                 }.buttonStyle(.plain)
+                if !localOnly,let status = e.statusText,shelf.entry(api.owner,e)?.complete != true {
+                    Label(status,systemImage:e.underReview ? "clock" : "lock")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             }
             if localOnly {
                 if loading { ProgressView("Получаем полное оглавление…").font(.footnote) }
@@ -394,6 +411,9 @@ struct Contents:View {
                         Text(e.lineTitle).font(compact ? .subheadline : .headline)
                             .foregroundStyle(color).lineLimit(compact ? 1 : 2)
                         Text(e.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if !localOnly,let status = e.statusText,shelf.entry(api.owner,e)?.complete != true {
+                            Label(status,systemImage:e.underReview ? "clock" : "lock").font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer(minLength:0)
                     if last { Image(systemName:"bookmark.fill").font(.caption).foregroundStyle(.tint) }
@@ -404,6 +424,16 @@ struct Contents:View {
         .appCard(14,enabled:card)
         .listRowInsets(EdgeInsets(top:compact ? 2 : 5,leading:18,bottom:compact ? 2 : 5,trailing:18))
         .listRowSeparator(card ? .hidden : .visible)
+        .contextMenu {
+            let others = e.alternatives(in:translations[e.order] ?? [])
+            if !others.isEmpty {
+                Section("Другой перевод этой главы") {
+                    ForEach(others) { version in
+                        Button(localOnly ? version.displayTeam : version.translationTitle) { start(version) }
+                    }
+                }
+            }
+        }
         .swipeActions(edge:.trailing,allowsFullSwipe:false) {
             if !incognito && shelf.entry(api.owner,e) == nil && !queue.waiting(api.owner,book.id).contains(e.id) {
                 Button("Скачать",systemImage:"arrow.down.circle") { download(e) }.tint(Accent.color(accent))
@@ -489,8 +519,13 @@ struct Contents:View {
             NavigationStack { OfflineView().toolbar { AccentButton("Готово") { showingQueue = false } } }
         }
         .sheet(isPresented:$editing,onDismiss:{version += 1}) { Editor(book:book) }
-        .fullScreenCover(item:$reading,onDismiss:{local = incognito ? nil : Spot.read(key); if mark == nil && api.user != nil { version += 1 }; if chosen.isEmpty { selectTranslations([]) } }) { start in
-            Reader(book:book,list:start.entries,key:key,mark:$mark,start:start,offline:start.localOnly)
+        .fullScreenCover(item:$reading,onDismiss:{
+            local = incognito ? nil : Spot.read(key)
+            if refreshAfterReading || (mark == nil && api.user != nil) { version += 1 }
+            refreshAfterReading = false
+            if chosen.isEmpty { selectTranslations([]) }
+        }) { start in
+            Reader(book:book,list:start.entries,key:key,mark:$mark,start:start,offline:start.localOnly,refreshAfterReading:$refreshAfterReading)
         }
     }
 }
@@ -502,6 +537,7 @@ struct Reader:View {
     @Binding var mark:Mark?
     let start:ReadingStart
     var offline = false
+    @Binding var refreshAfterReading:Bool
     @EnvironmentObject var api:Service
     @Environment(\.dismiss) var dismiss
     @Environment(\.scenePhase) var phase
@@ -585,6 +621,7 @@ struct Reader:View {
     @State private var loading = false
     @State private var adding = false
     @State private var problem:String?
+    @State private var unavailable:ChapterUnavailable?
     @State private var fetch:Task<Void,Never>?
     @State private var owner = 0
     @State private var offlineBaseline:Mark?
@@ -707,6 +744,7 @@ struct Reader:View {
         ready = false
         draft = nil
         problem = nil
+        unavailable = nil
         let position = from ?? Spot(choice.id,1)
         spot = position
         loading = true
@@ -731,6 +769,8 @@ struct Reader:View {
                 stream.chapters = [chunk]
             } catch {
                 if Task.isCancelled { return }
+                unavailable = error as? ChapterUnavailable
+                if unavailable != nil { refreshAfterReading = true }
                 EventLog.shared.write(.reader,"Не удалось открыть главу",error:error)
                 problem = api.explain(error)
             }
@@ -910,13 +950,39 @@ struct Reader:View {
             }
             if loading || checkingFirst { ProgressView().padding(20).appPanel(.regularMaterial,in:Capsule()) }
             if leaves.isEmpty && !loading, let e = edition {
-                VStack(spacing:18) {
-                    Text(problem ?? "Нет страниц").multilineTextAlignment(.center)
-                    Button("Повторить") { open(e,spot.item == e.id ? spot : nil) }
-                }.padding()
+                ViewThatFits(in:.vertical) {
+                    failureCard(e)
+                    ScrollView { failureCard(e).frame(maxWidth:.infinity) }
+                }
             }
             if bars || leaves.isEmpty { controls.zIndex(2) }
         }
+    }
+
+    private func failureCard(_ e:Edition) -> some View {
+        VStack(spacing:18) {
+            if let unavailable {
+                Image(systemName:unavailable == .pending ? "clock" : "book.closed").font(.largeTitle)
+                Text(unavailable == .pending ? "Глава на модерации" : "Глава недоступна").font(.headline)
+            }
+            Text(problem ?? "Нет страниц").multilineTextAlignment(.center)
+            Button(unavailable == nil ? "Повторить" : "Проверить ещё раз") { open(e,spot.item == e.id ? spot : nil) }
+                .buttonStyle(.bordered)
+            if unavailable != nil {
+                let others = e.alternatives(in:start.translations[e.order] ?? [])
+                if !others.isEmpty {
+                    Menu {
+                        ForEach(others) { version in
+                            Button(version.translationTitle) {
+                                let saved = incognito ? nil : Spot.read(key+".\(version.id)")
+                                open(version,saved)
+                            }
+                        }
+                    } label: { Label("Другой перевод",systemImage:"person.2") }
+                }
+                Button("К оглавлению") { dismiss() }
+            }
+        }.padding(24).frame(maxWidth:380).appPanel(.regularMaterial,in:RoundedRectangle(cornerRadius:20)).padding()
     }
 
     private func setRevealing(_ value:Bool) {

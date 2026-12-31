@@ -120,7 +120,7 @@ struct Followed:Equatable,Codable,Identifiable {
         guard !Privacy.isOn else { return false }
         let allowed = await Notices.enable()
         guard !Privacy.isOn, Service().owner == owner else { return false }
-        let last = list.map(\.order).max() ?? Int.min
+        let last = list.filter{!$0.underReview}.map(\.order).max() ?? Int.min
         if !contains(book,owner) { entries.append(Followed(book:book,owner:owner,last:last)) }
         if allowed { UserDefaults.standard.set(true,forKey:"chapterAlerts") }
         LifeCycle.plan()
@@ -146,7 +146,7 @@ struct Followed:Equatable,Codable,Identifiable {
             guard let i = entries.firstIndex(where:{$0.owner == owner && $0.id == item.id}),
                   !Task.isCancelled, !Privacy.isOn, Service().owner == owner else { continue }
             var value = entries[i]
-            let fresh = Edition.preferred(Edition.parse(rows)).filter{$0.order > value.last}
+            let fresh = Edition.preferred(Edition.parse(rows)).filter{!$0.underReview && $0.order > value.last}
             guard let newest = fresh.last else { continue }
             value.last = newest.order
             value.unseen = value.count + fresh.count
@@ -603,10 +603,27 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
 
 extension Service {
     func pages(_ book:Book,_ choice:Edition,wifiOnly:Bool = false) async throws -> [Leaf] {
-        let answer = try await request("/manga/\(book.id)/chapter",query:choice.query,auth:user != nil && !Privacy.isOn,wifiOnly:wifiOnly)
-        guard let d = answer["data"] as? Object, number(d["id"]) == choice.id,
-              (d["restricted_view"] as? Object)?["is_open"] as? Bool != false,
-              let pages = d["pages"] as? [Object], !pages.isEmpty else { throw Problem("Глава недоступна. Проверьте её на MangaLib.") }
+        let initialOwner = owner
+        let privateMode = Privacy.isOn
+        try await waitForReaderProfile()
+        guard owner == initialOwner,privateMode == Privacy.isOn else { throw CancellationError() }
+        let member = user != nil && !privateMode
+        let answer:Object
+        do {
+            answer = try await request("/manga/\(book.id)/chapter",query:choice.query,auth:member,wifiOnly:wifiOnly)
+        } catch ChapterUnavailable.missing {
+            try Task.checkCancellation()
+            guard owner == initialOwner,privateMode == Privacy.isOn else { throw CancellationError() }
+            if choice.underReview { EventLog.shared.write(.reader,"Перевод на модерации",code:404) }
+            if !choice.underReview && choice.restricted == true { throw ChapterUnavailable.restricted }
+            throw ChapterUnavailable.reason(pending:choice.underReview,privateMode:privateMode,member:member,hasLogin:hasLogin)
+        }
+        guard owner == initialOwner,privateMode == Privacy.isOn else { throw CancellationError() }
+        guard let d = answer["data"] as? Object, number(d["id"]) == choice.id else { throw ChapterUnavailable.missing }
+        if (d["restricted_view"] as? Object)?["is_open"] as? Bool == false { throw ChapterUnavailable.restricted }
+        guard let pages = d["pages"] as? [Object], !pages.isEmpty else {
+            throw choice.underReview ? ChapterUnavailable.pending : ChapterUnavailable.missing
+        }
         let parsed = pages.enumerated().compactMap { Leaf($0.element,index:$0.offset,item:choice.id) }
         guard parsed.count == pages.count else { throw Problem("Неизвестный формат страниц. Попробуйте другой перевод.") }
         return parsed

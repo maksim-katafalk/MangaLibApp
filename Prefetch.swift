@@ -240,7 +240,11 @@ actor PageBytes {
                 }
             } catch {
                 guard !Task.isCancelled,generation == stamp else { return }
-                hints[id] = "Не удалось загрузить главу. Коснитесь, чтобы повторить."
+                if let reason = error as? ChapterUnavailable {
+                    hints[id] = reason == .pending ? "Перевод на модерации. Коснитесь для проверки." : "Глава недоступна. Коснитесь для проверки."
+                } else {
+                    hints[id] = "Не удалось загрузить главу. Коснитесь, чтобы повторить."
+                }
                 EventLog.shared.write(.reader,"Не удалось подгрузить соседнюю главу",error:error)
             }
         }

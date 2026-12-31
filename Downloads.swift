@@ -327,6 +327,7 @@ struct QuickDownloads:View {
         let entries = chapters
         let reserved = occupied
         let available = entries.filter{!reserved.contains($0.id)}
+        let bulk = available.filter{!$0.limited}
         let visible = filter.isEmpty ? entries : entries.filter{$0.num.hasPrefix(filter) || $0.lineTitle.localizedCaseInsensitiveContains(filter)}
         let chosen = available.filter{selected.contains($0.id)}
         NavigationStack {
@@ -338,15 +339,15 @@ struct QuickDownloads:View {
                             ForEach(translations,id:\.self) { Text($0).tag($0) }
                         }.actionForeground().onChange(of:team) { _,_ in selected.removeAll() }
                     }
-                    Button { prepare(available) } label: { AccentRow("Скачать все · \(available.count)",systemImage:"arrow.down.circle.fill") }.disabled(available.isEmpty)
+                    Button { prepare(bulk) } label: { AccentRow("Скачать все · \(bulk.count)",systemImage:"arrow.down.circle.fill") }.disabled(bulk.isEmpty)
                     Menu {
                         ForEach([5,10,20],id:\.self) { count in
                             Button("Ближайшие \(count)") {
                                 let start = current?.order ?? Int.min
-                                selected = Set(available.filter{$0.order >= start}.prefix(count).map(\.id))
+                                selected = Set(bulk.filter{$0.order >= start}.prefix(count).map(\.id))
                             }
                         }
-                        Button("Выбрать видимые",systemImage:"checkmark.circle") { selected.formUnion(visible.map(\.id).filter{!reserved.contains($0)}) }
+                        Button("Выбрать видимые",systemImage:"checkmark.circle") { selected.formUnion(visible.filter{!$0.limited}.map(\.id).filter{!reserved.contains($0)}) }
                         Button("Снять выделение",systemImage:"circle") { selected.removeAll() }
                     } label: {
                         HStack(spacing:12) {
@@ -361,7 +362,7 @@ struct QuickDownloads:View {
                     .listRowInsets(EdgeInsets(top:0,leading:0,bottom:0,trailing:0))
                     .accessibilityLabel("Быстрый выбор")
                 } footer: {
-                    Text("В автоматическом режиме берётся один перевод каждой главы с приоритетом текущей команды. Готовые и уже добавленные главы пропускаются.")
+                    Text("В автоматическом режиме берётся один перевод каждой главы с приоритетом текущей команды. Быстрый выбор пропускает скачанные главы и те, что уже в очереди. Закрытые главы и переводы на модерации можно отметить вручную.")
                 }
                 Section("Главы · \(visible.count)") {
                     ForEach(visible) { e in
@@ -374,6 +375,9 @@ struct QuickDownloads:View {
                                 VStack(alignment:.leading,spacing:3) {
                                     Text(e.lineTitle).lineLimit(2).foregroundStyle(.primary)
                                     Text(e.team).font(.caption).foregroundStyle(.secondary)
+                                    if let status = e.statusText,!taken {
+                                        Label(status,systemImage:e.underReview ? "clock" : "lock").font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }.multilineTextAlignment(.leading)
                                 Spacer(minLength:0)
                             }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())

@@ -103,7 +103,9 @@ final class Routes:@unchecked Sendable {
         let ticket = epoch
         var urls = ordered(url)
         // Try the member view first. Only the public chapter can be retried anonymously.
-        if authenticated && manual == nil { urls = [url] + urls.filter{$0 != url} }
+        if authenticated {
+            urls = [url] + urls.filter{$0 != url}
+        }
         for (i,target) in urls.enumerated() {
             try Task.checkCancellation()
             guard ticket == epoch else { throw CancellationError() }
@@ -186,10 +188,36 @@ final class Routes:@unchecked Sendable {
         calls = 0
         _ = try await routes.get(request) { r in
             calls += 1
+            precondition(r.url == url && r.value(forHTTPHeaderField:"Authorization") == "Bearer local")
+            return response(r,200,"{\"data\":[]}")
+        }
+        precondition(calls == 1)
+        var guest = request
+        guest.setValue(nil,forHTTPHeaderField:"Authorization")
+        calls = 0
+        _ = try await routes.get(guest) { r in
+            calls += 1
             precondition(r.url?.host == "api.imglib.info" && r.value(forHTTPHeaderField:"Authorization") == nil)
             return response(r,503)
         }
         precondition(calls == 1)
+        var chapter = request
+        chapter.url = URL(string:"https://api.cdnlibs.org/api/manga/123/chapter?volume=1&number=1")!
+        calls = 0
+        _ = try await routes.get(chapter) { r in
+            calls += 1
+            precondition(r.url == chapter.url && r.value(forHTTPHeaderField:"Authorization") == "Bearer local")
+            return response(r,404)
+        }
+        precondition(calls == 1)
+        calls = 0
+        _ = try await routes.get(chapter) { r in
+            calls += 1
+            if calls == 1 { return response(r,503) }
+            precondition(r.url?.host == "api.imglib.info" && r.value(forHTTPHeaderField:"Authorization") == nil)
+            return response(r,200,"{\"data\":{}}")
+        }
+        precondition(calls == 2)
         request.httpMethod = "POST"
         calls = 0
         _ = try await routes.get(request) { r in calls += 1; return response(r,503) }
