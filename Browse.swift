@@ -192,7 +192,7 @@ struct Home:View {
         .alert("Остановить загрузку? Готовые главы останутся на устройстве.",
              isPresented:Binding(get:{stopJob != nil},set:{if !$0 {stopJob = nil}}),presenting:stopJob) { id in
             Button("Отмена",role:.cancel) {}
-            Button("Остановить",role:.destructive) { DownloadQueue.shared.cancel(id,owner:api.owner) }
+            Button("Остановить",role:.destructive) { DownloadQueue.shared.cancel(id,api:api) }
         }
         .alert("MangaLib",isPresented:Binding(get:{api.issue != nil},set:{if !$0 {api.issue = nil}})) {
             Button("Закрыть") { api.issue = nil }

@@ -119,6 +119,38 @@ import Foundation
         precondition(fromBackup.repaired && fromBackup.rows.first?.id == saved.id)
         print("AUDIT 04 partial row, damaged original and backup recovery passed",recovered.rows.count)
         let job = DownloadBatch(id:UUID(),owner:uid,book:book,baseline:nil,pending:[],expected:[e.id])
+        do {
+            let other = Edition(id:8,order:1,volume:"1",num:"1",branch:3,team:"other")
+            let remote = Mark(item:8,status:1,page:15,updated:nil)
+            precondition(Mark.resume(8,remote:remote,saved:Spot(8,1)).page == 15)
+            precondition(Mark.resume(7,remote:remote,saved:Spot(7,4)).page == 4)
+            precondition(Mark.resume(7,remote:remote,saved:nil).page == 1)
+            let catalogue = [e,other]
+            let teams = TranslationGroup.groups(catalogue)
+            precondition(teams.count == 2 && TranslationGroup.automatic(catalogue,groups:teams,preferred:e.translatorID).count == 1)
+            var watch = Followed(book:book,owner:uid,last:0)
+            var pending = e
+            pending.pendingReview = true
+            let newer = Edition(id:9,order:2,volume:"1",num:"2",branch:2,team:"test")
+            precondition(watch.publications([pending,newer]) == [newer])
+            watch = try JSONDecoder().decode(Followed.self,from:JSONEncoder().encode(watch))
+            precondition(watch.publications([e,newer]) == [e])
+            precondition(watch.last == 2 && watch.publications([e,other,newer]).isEmpty)
+            var jobs = [job]
+            do {
+                jobs = try DownloadBatch.cancelling(job.id,in:jobs) { _ in throw CocoaError(.fileWriteNoPermission) }
+                preconditionFailure("Expected failed queue commit")
+            } catch { precondition(jobs.first?.id == job.id) }
+            jobs = try DownloadBatch.cancelling(job.id,in:jobs) { precondition($0.isEmpty) }
+            precondition(jobs.isEmpty)
+            var group = job
+            group.finishPreparation(e,error:"HTTP 404")
+            group.finishPreparation(newer,error:nil)
+            precondition(group.message == "HTTP 404" && group.failed == [e])
+            _ = group.requeue([],from:[])
+            precondition(group.message == nil && group.preparationError == nil)
+            print("Resume, translation catalogue, delayed publication and queue regression checks passed")
+        }
         let p = job.progress([])
         print("AUDIT 05 missing chapter: active",p.active,"done",p.complete,"errors",p.failed,"pending",job.pending.count,"reserved",job.ids.contains(e.id))
         precondition(p.failed == 1 && !p.active && !p.complete && job.missing([]) == [e.id])

@@ -8,6 +8,19 @@ struct DownloadBatch:Codable,Identifiable {
     var pending:[Edition]
     var failed:[Edition] = []
     var message:String?
+    var preparationError:String?
+    mutating func finishPreparation(_ edition:Edition,error:String?) {
+        if let error {
+            failed.append(edition)
+            preparationError = error
+        }
+        message = failed.isEmpty ? nil : (preparationError ?? message)
+    }
+    static func cancelling(_ id:UUID,in jobs:[DownloadBatch],save:([DownloadBatch]) throws -> Void) throws -> [DownloadBatch] {
+        let remaining = jobs.filter { $0.id != id }
+        try save(remaining)
+        return remaining
+    }
     var expected:Set<Int>?
     var ids:Set<Int> { expected ?? Set((pending + failed).map(\.id)) }
     func missing(_ items:[SavedChapter]) -> Set<Int> {
@@ -22,6 +35,7 @@ struct DownloadBatch:Codable,Identifiable {
         expected = ids.subtracting(unavailable)
         pending += failed + found
         failed = []
+        preparationError = nil
         message = nil
         return unavailable
     }
@@ -119,12 +133,19 @@ struct DownloadBatch:Codable,Identifiable {
         }
         wake(api)
     }
-    func cancel(_ id:UUID,owner:Int) {
+    func cancel(_ id:UUID,api:Service) {
+        let owner = api.owner
         guard let job = batches.first(where:{$0.id == id && $0.owner == owner}) else { return }
+        do {
+            let remaining = try DownloadBatch.cancelling(id,in:batches) { try index.save($0) }
+            batches = remaining
+        } catch {
+            EventLog.shared.write(.download,"Ошибка записи очереди",error:error)
+            api.issue = "Не удалось остановить загрузку. Очередь осталась без изменений."
+            return
+        }
         EventLog.shared.write(.download,"Группа остановлена")
         let ids = job.ids
-        batches.removeAll{$0.id == id}
-        persist()
         let unfinished = Shelf.shared.items.filter {
             $0.owner == owner && $0.book.id == job.book.id && ids.contains($0.edition.id) && !$0.complete
         }
@@ -236,11 +257,7 @@ struct DownloadBatch:Codable,Identifiable {
                 guard batches[i].pending.first?.id == e.id else { continue }
                 if batches[i].expected == nil { let ids = batches[i].ids; batches[i].expected = ids }
                 batches[i].pending.removeFirst()
-                batches[i].message = nil
-                if let failure {
-                    batches[i].failed.append(e)
-                    batches[i].message = failure
-                }
+                batches[i].finishPreparation(e,error:failure)
                 persist()
                 refreshProgress()
                 if failure != nil { try? await Task.sleep(for:.milliseconds(750)) }
@@ -283,7 +300,7 @@ struct QueueStatus:View {
             }.frame(height:jobs.count == 1 && jobs.first?.message == nil && jobs.first?.missing(shelf.items).isEmpty == true ? 90 : 143).appPanel(.thinMaterial)
             .alert("Остановить загрузку?",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),presenting:removing) { id in
                 Button("Отмена",role:.cancel) {}
-                Button("Остановить",role:.destructive) { queue.cancel(id,owner:api.owner) }
+                Button("Остановить",role:.destructive) { queue.cancel(id,api:api) }
             } message: { _ in Text("Готовые главы останутся, незавершённые будут удалены.") }
         }
     }
@@ -292,6 +309,7 @@ struct QueueStatus:View {
 struct QuickDownloads:View {
     let book:Book
     let list:[Edition]
+    let catalogue:[Edition]
     let mark:Mark?
     let local:Spot?
     @EnvironmentObject var api:Service
@@ -304,14 +322,12 @@ struct QuickDownloads:View {
     @State private var filter = ""
     @State private var confirm:[Edition] = []
     @State private var confirmOpen = false
-    private var translations:[String] {
-        Set(list.map(\.team).filter{!$0.hasPrefix("Перевод #")}).sorted()
-    }
+    private var translations:[TranslationGroup] { TranslationGroup.groups(catalogue) }
     private var current:Edition? {
         list.first{$0.id == local?.item} ?? list.first{$0.id == mark?.item}
     }
     private var chapters:[Edition] {
-        if !team.isEmpty { return list.filter{$0.team == team} }
+        if !team.isEmpty { return catalogue.filter{$0.translatorID == team} }
         return Edition.preferred(list,matching:current)
     }
     private var occupied:Set<Int> {
@@ -336,7 +352,7 @@ struct QuickDownloads:View {
                     if !translations.isEmpty {
                         Picker("Перевод",selection:$team) {
                             Text("Автоматически").tag("")
-                            ForEach(translations,id:\.self) { Text($0).tag($0) }
+                            ForEach(translations) { Text($0.label).tag($0.id) }
                         }.actionForeground().onChange(of:team) { _,_ in selected.removeAll() }
                     }
                     Button { prepare(bulk) } label: { AccentRow("Скачать все · \(bulk.count)",systemImage:"arrow.down.circle.fill") }.disabled(bulk.isEmpty)

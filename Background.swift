@@ -100,6 +100,21 @@ struct Followed:Equatable,Codable,Identifiable {
     var latestNumber:String?
     var checkedAt:Date?
     var count:Int { unseen ?? 0 }
+    var awaitingReview:[Int]?
+    mutating func publications(_ list:[Edition]) -> [Edition] {
+        let released = Edition.preferred(list.filter { !$0.underReview })
+        let available = Set(released.map(\.order))
+        var waiting = Set(awaitingReview ?? [])
+        waiting.formUnion(list.filter { $0.underReview }.map(\.order))
+        let fresh = released.filter { $0.order > last || waiting.contains($0.order) }
+        waiting.subtract(available)
+        awaitingReview = waiting.isEmpty ? nil : waiting.sorted()
+        if let newest = fresh.last {
+            if newest.order >= last { latestNumber = newest.num }
+            last = max(last,newest.order)
+        }
+        return fresh
+    }
 }
 @MainActor final class Following:ObservableObject {
     static let shared = Following()
@@ -121,7 +136,11 @@ struct Followed:Equatable,Codable,Identifiable {
         let allowed = await Notices.enable()
         guard !Privacy.isOn, Service().owner == owner else { return false }
         let last = list.filter{!$0.underReview}.map(\.order).max() ?? Int.min
-        if !contains(book,owner) { entries.append(Followed(book:book,owner:owner,last:last)) }
+        if !contains(book,owner) {
+            var watch = Followed(book:book,owner:owner,last:last)
+            _ = watch.publications(list)
+            entries.append(watch)
+        }
         if allowed { UserDefaults.standard.set(true,forKey:"chapterAlerts") }
         LifeCycle.plan()
         return true
@@ -146,11 +165,12 @@ struct Followed:Equatable,Codable,Identifiable {
             guard let i = entries.firstIndex(where:{$0.owner == owner && $0.id == item.id}),
                   !Task.isCancelled, !Privacy.isOn, Service().owner == owner else { continue }
             var value = entries[i]
-            let fresh = Edition.preferred(Edition.parse(rows)).filter{!$0.underReview && $0.order > value.last}
-            guard let newest = fresh.last else { continue }
-            value.last = newest.order
+            let fresh = value.publications(Edition.parse(rows))
+            guard let newest = fresh.last else {
+                if entries[i] != value { entries[i] = value }
+                continue
+            }
             value.unseen = value.count + fresh.count
-            value.latestNumber = newest.num
             value.checkedAt = Date()
             entries[i] = value
             if defaults.bool(forKey:"chapterAlerts") {

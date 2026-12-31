@@ -73,6 +73,7 @@ struct Contents:View {
     @State private var list:[Edition] = []
     @State private var mark:Mark?
     @State private var checkingMark = true
+    @State private var waitingForMark:(ticket:String,entry:Edition,from:Spot?,resume:Bool)?
     @State private var markError = false
     @State private var local:Spot?
     @State private var reading:ReadingStart?
@@ -224,10 +225,13 @@ struct Contents:View {
         }.frame(maxWidth:.infinity,alignment:.leading).padding(14)
             .appCard(15).listRowSeparator(.hidden)
     }
-    func start(_ entry:Edition,_ from:Spot? = nil) {
+    func start(_ entry:Edition,_ from:Spot? = nil,resume:Bool = false) {
+        if checkingMark && !localOnly && !incognito && api.online == true && api.user != nil {
+            waitingForMark = (loadID,entry,from,resume)
+            return
+        }
         let saved = incognito ? nil : Spot.read(key+".\(entry.id)")
-        let remote = mark.flatMap{ $0.item == entry.id && $0.page > 0 ? Spot(entry.id,$0.page) : nil }
-        let spot = from ?? remote ?? saved ?? Spot(entry.id,1)
+        let spot = from ?? Mark.resume(entry.id,remote:incognito ? nil : mark,saved:saved)
         reading = ReadingStart(edition:entry,spot:spot,entries:list,translations:translations,orders:Set(allEntries.map(\.order)),localOnly:localOnly,automatic:chosen.isEmpty)
     }
     func download(_ e:Edition) {
@@ -238,7 +242,20 @@ struct Contents:View {
         checkingMark = true
         markError = false
         mark = nil
-        defer { if !Task.isCancelled && ticket == loadID { checkingMark = false } }
+        if waitingForMark?.ticket != ticket { waitingForMark = nil }
+        defer {
+            if !Task.isCancelled && ticket == loadID {
+                checkingMark = false
+                if let request = waitingForMark,request.ticket == ticket {
+                    waitingForMark = nil
+                    if reading == nil {
+                        if request.resume,let target = nextToRead {
+                            start(target,local?.item == target.id ? local : nil)
+                        } else { start(request.entry,request.from) }
+                    }
+                }
+            }
+        }
         guard api.online == true,api.user != nil,!incognito else { return }
         do {
             let remote = try await api.bookmark(book)
@@ -303,7 +320,7 @@ struct Contents:View {
         VStack(alignment:.leading,spacing:11) {
             if let e = nextToRead {
                 Button {
-                    if let local, local.item == e.id { start(e,local) } else { start(e) }
+                    start(e,local?.item == e.id ? local : nil,resume:true)
                 } label: {
                     Text((local?.item != e.id && mark?.item != e.id ? "Читать" : "Продолжить") + " · \(e.title)")
                         .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
@@ -494,6 +511,17 @@ struct Contents:View {
         }
         .tint(Accent.color(accent))
         .task(id:loadID) { await reload() }
+        .overlay {
+            if waitingForMark != nil {
+                ZStack {
+                    Color.black.opacity(0.3).ignoresSafeArea()
+                    VStack(spacing:16) {
+                        ProgressView("Проверяем закладку…")
+                        Button("Отмена") { waitingForMark = nil }
+                    }.padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:20))
+                }
+            }
+        }
         .task(id:loadID) { await checkBookmark() }
         .task(id:loadID) {
             let ticket = loadID
@@ -514,7 +542,7 @@ struct Contents:View {
             Button("Настройки") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) }
             Button("Закрыть",role:.cancel) {}
         }
-        .sheet(isPresented:$downloading) { QuickDownloads(book:book,list:list,mark:mark,local:local) }
+        .sheet(isPresented:$downloading) { QuickDownloads(book:book,list:list,catalogue:allEntries,mark:mark,local:local) }
         .sheet(isPresented:$showingQueue) {
             NavigationStack { OfflineView().toolbar { AccentButton("Готово") { showingQueue = false } } }
         }
@@ -975,7 +1003,7 @@ struct Reader:View {
                         ForEach(others) { version in
                             Button(version.translationTitle) {
                                 let saved = incognito ? nil : Spot.read(key+".\(version.id)")
-                                open(version,saved)
+                                open(version,Mark.resume(version.id,remote:incognito ? nil : mark,saved:saved))
                             }
                         }
                     } label: { Label("Другой перевод",systemImage:"person.2") }

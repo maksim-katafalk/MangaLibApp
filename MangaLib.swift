@@ -32,6 +32,11 @@ struct Mark: Equatable,Codable {
     let status: Int
     let page: Int
     let updated: String?
+    static func resume(_ id:Int,remote:Mark?,saved:Spot?) -> Spot {
+        if let remote,remote.item == id,remote.page > 0 { return Spot(id,remote.page) }
+        if let saved,saved.item == id { return saved }
+        return Spot(id,1)
+    }
 }
 struct BookmarkRecord {
     let id:Int?
