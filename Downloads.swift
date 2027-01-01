@@ -16,6 +16,14 @@ struct DownloadBatch:Codable,Identifiable {
         }
         message = failed.isEmpty ? nil : (preparationError ?? message)
     }
+    static func currentEdition(_ catalogue:[Edition],local:Int?,remote:Int?) -> Edition? {
+        catalogue.first{$0.id == local} ?? catalogue.first{$0.id == remote}
+    }
+    static func clearing(owner:Int,in jobs:[DownloadBatch],save:([DownloadBatch]) throws -> Void) throws -> [DownloadBatch] {
+        let remaining = jobs.filter{$0.owner != owner}
+        try save(remaining)
+        return remaining
+    }
     static func cancelling(_ id:UUID,in jobs:[DownloadBatch],save:([DownloadBatch]) throws -> Void) throws -> [DownloadBatch] {
         let remaining = jobs.filter { $0.id != id }
         try save(remaining)
@@ -151,9 +159,16 @@ struct DownloadBatch:Codable,Identifiable {
         }
         Shelf.shared.remove(Set(unfinished.map(\.id)),owner:owner)
     }
-    func discard(_ removed:[SavedChapter],owner:Int,all:Bool) {
-        if all { batches.removeAll{$0.owner == owner} }
-        else {
+    func discard(_ removed:[SavedChapter],owner:Int,all:Bool,commit:() -> Bool) -> Bool {
+        let original = batches
+        if all {
+            do {
+                batches = try DownloadBatch.clearing(owner:owner,in:original) { try index.save($0) }
+            } catch {
+                EventLog.shared.write(.download,"Ошибка записи очереди",error:error)
+                return false
+            }
+        } else {
             let removedIDs = Set(removed.map{$0.edition.id})
             for i in batches.indices.reversed() where batches[i].owner == owner {
                 let left = batches[i].ids.subtracting(removedIDs)
@@ -164,8 +179,16 @@ struct DownloadBatch:Codable,Identifiable {
                 batches[i].failed.removeAll{removedIDs.contains($0.id)}
                 if batches[i].progress(Shelf.shared.items).complete { batches.remove(at:i) }
             }
+            if !original.isEmpty {
+                guard persist() else { batches = original; return false }
+            }
         }
-        persist()
+        guard commit() else {
+            batches = original
+            persist()
+            return false
+        }
+        return true
     }
     func refreshProgress() {
         let shelf = Shelf.shared
@@ -324,7 +347,7 @@ struct QuickDownloads:View {
     @State private var confirmOpen = false
     private var translations:[TranslationGroup] { TranslationGroup.groups(catalogue) }
     private var current:Edition? {
-        list.first{$0.id == local?.item} ?? list.first{$0.id == mark?.item}
+        DownloadBatch.currentEdition(catalogue,local:local?.item,remote:mark?.item)
     }
     private var chapters:[Edition] {
         if !team.isEmpty { return catalogue.filter{$0.translatorID == team} }

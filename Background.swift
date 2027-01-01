@@ -599,12 +599,19 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
         }
         else { DownloadQueue.shared.refreshProgress() }
     }
-    func remove(_ ids:Set<UUID>,owner:Int,all:Bool = false) {
+    @discardableResult func remove(_ ids:Set<UUID>,owner:Int,all:Bool = false) -> Bool {
         let removed = items.filter{$0.owner == owner && (all || ids.contains($0.id))}
         let keys = Set(removed.map(\.id))
-        items.removeAll{keys.contains($0.id)}
-        DownloadQueue.shared.discard(removed,owner:owner,all:all)
-        save()
+        let remaining = items.filter{!keys.contains($0.id)}
+        let saved = DownloadQueue.shared.discard(removed,owner:owner,all:all) {
+            do { try index.save(remaining); return true }
+            catch {
+                EventLog.shared.write(.download,"Не удалось сохранить индекс загрузок",error:error)
+                return false
+            }
+        }
+        guard saved else { return false }
+        items = remaining
         if !keys.isEmpty {
             for (tag,task) in running {
                 if let (key,_) = Transfer.decode(task), keys.contains(key) {
@@ -618,6 +625,7 @@ final class Transfer:NSObject,URLSessionDownloadDelegate,URLSessionDataDelegate 
             }
         }
         DownloadQueue.shared.wake()
+        return true
     }
 }
 

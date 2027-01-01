@@ -42,6 +42,7 @@ struct OfflineView:View {
     @State private var editing = false
     @State private var marked = Set<UUID>()
     @State private var confirm = false
+    @State private var removalFailed = false
     @State private var clearAll = false
     @State private var pending = Set<UUID>()
     private func reset() { marked.removeAll(); pending.removeAll(); editing = false; confirm = false }
@@ -165,9 +166,12 @@ struct OfflineView:View {
                 }
             }
         }
+        .alert("Не удалось удалить загрузки",isPresented:$removalFailed) {
+            Button("Закрыть",role:.cancel) {}
+        } message: { Text("Не удалось сохранить изменения. Файлы глав остались на устройстве. Повторите попытку.") }
         .alert(clearAll ? "Удалить все загрузки?" : "Удалить выбранные главы (\(pending.count))?",isPresented:$confirm) {
             Button(clearAll ? "Удалить все" : "Удалить",role:.destructive) {
-                shelf.remove(pending,owner:api.owner,all:clearAll && slug == nil)
+                removalFailed = !shelf.remove(pending,owner:api.owner,all:clearAll && slug == nil)
                 reset()
             }
             Button("Отмена",role:.cancel) {}

@@ -131,7 +131,15 @@ struct CloudSnapshot:Codable,Equatable {
         result.followVersions = generations
         var joined = [String:Followed]()
         for w in watches + other.watches where following.contains(w.id) {
-            if let local = joined[w.id], local.last > w.last || (local.last == w.last && local.count <= w.count) { continue }
+            if let local = joined[w.id] {
+                if local.last > w.last { continue }
+                if local.last == w.last {
+                    // A chapter can leave moderation without moving the latest order.
+                    let a = local.checkedAt ?? .distantPast
+                    let b = w.checkedAt ?? .distantPast
+                    if a > b || (a == b && local.count <= w.count) { continue }
+                }
+            }
             joined[w.id] = w
         }
         result.watches = joined.values.sorted{$0.id < $1.id}

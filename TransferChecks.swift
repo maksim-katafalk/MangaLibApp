@@ -73,7 +73,7 @@ final class BGProcessingTaskRequest {
     static let shared = DownloadQueue()
     func wake() { Shelf.shared.schedule() }
     func refreshProgress() {}
-    func discard(_ items:[SavedChapter],owner:Int,all:Bool) {}
+    func discard(_ items:[SavedChapter],owner:Int,all:Bool,commit:() -> Bool) -> Bool { commit() }
 }
 actor CoverCache {
     static let shared = CoverCache()

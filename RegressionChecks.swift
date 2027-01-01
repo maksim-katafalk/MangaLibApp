@@ -136,6 +136,34 @@ import Foundation
             watch = try JSONDecoder().decode(Followed.self,from:JSONEncoder().encode(watch))
             precondition(watch.publications([e,newer]) == [e])
             precondition(watch.last == 2 && watch.publications([e,other,newer]).isEmpty)
+            var stale = base
+            var previous = watch
+            previous.unseen = 0
+            previous.awaitingReview = [1]
+            stale.watches = [previous]
+            watch.checkedAt = Date(timeIntervalSince1970:100)
+            watch.unseen = 1
+            var live = base
+            live.watches = [watch]
+            for (a,b) in [(live,stale),(stale,live)] {
+                let merged = try a.combined(with:b,base:stale,origin:origin)
+                precondition(merged.watches.first == watch)
+            }
+            var acknowledged = live
+            acknowledged.watches[0].unseen = 0
+            let seen = try live.combined(with:acknowledged,base:live,origin:origin)
+            precondition(seen.watches.first?.count == 0)
+            precondition(DownloadBatch.currentEdition(catalogue,local:other.id,remote:e.id)?.id == other.id)
+            precondition(DownloadBatch.currentEdition(catalogue,local:-1,remote:remote.item)?.id == other.id)
+            let foreign = DownloadBatch(id:UUID(),owner:uid+1,book:book,baseline:nil,pending:[e])
+            var queue = [job,foreign]
+            do {
+                queue = try DownloadBatch.clearing(owner:uid,in:queue) { _ in throw CocoaError(.fileWriteNoPermission) }
+                preconditionFailure("Queue write failure ignored")
+            } catch { precondition(queue.count == 2) }
+            queue = try DownloadBatch.clearing(owner:uid,in:queue) { precondition($0.count == 1) }
+            precondition(queue.first?.id == foreign.id)
+            print("Watch merge, cross-team resume and queue removal checks passed")
             var jobs = [job]
             do {
                 jobs = try DownloadBatch.cancelling(job.id,in:jobs) { _ in throw CocoaError(.fileWriteNoPermission) }
